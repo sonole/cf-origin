@@ -9,10 +9,11 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false   # no dependencies, so no go.sum to key a cache on
       - run: make check
       - run: sh -n install.sh && bash -n tests/in-container.sh
   container:
@@ -22,9 +23,10 @@ jobs:
       matrix:
         image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
+          cache: false   # no dependencies, so no go.sum to key a cache on
       - name: Tests in ${{ matrix.image }}
         run: tests/run.sh "${{ matrix.image }}"
