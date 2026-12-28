@@ -1,7 +1,7 @@
 #!/bin/sh
 # Installer of cf-origin: fetches the program for this machine, checks it against its published checksum, and
 # starts `cf-origin install` with the options given here.
-#   curl -fsSL https://raw.githubusercontent.com/sonole/cf-origin/main/install.sh | sudo sh -s -- --yes --email ops@example.org
+#   curl -fsSL https://raw.githubusercontent.com/sonole/cf-origin/master/install.sh | sudo sh -s -- --yes --email ops@example.org
 #   sudo ./install.sh              from a checkout or next to a downloaded cf-origin-linux-ARCH: uses that file
 # With a terminal it asks its questions; without one give --yes and the options.
 set -eu
