@@ -12,16 +12,16 @@ import (
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/cron"
 	"github.com/sonole/cf-origin/internal/fail2ban"
-	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
-var ConfFile = sys.Env("CF_ORIGIN_BANS_CONF", "/etc/nginx/conf.d/00-cf-origin-bans.conf")
+var ConfFile = sys.Env("CF_ORIGIN_BANS_CONF", sys.WebConfDir()+"/00-cf-origin-bans.conf")
 
 const bansMax = 5000
 
-const bansHead = "# Written by cf-origin (bans sync), every minute: the addresses fail2ban has banned now. nginx answers them 403.\n" +
+const bansHead = "# Written by cf-origin (bans sync), every minute: the addresses fail2ban has banned now. They are answered 403.\n" +
 	"# Do not edit: unban in fail2ban, the next run follows. Switch off with: cf-origin bans off\n"
 
 // bannable returns the banned addresses that may be denied in nginx: real addresses, never Cloudflare's, never
@@ -78,6 +78,15 @@ next:
 func bansText(list []string) string {
 	var b strings.Builder
 	b.WriteString(bansHead)
+	if web.IsApache() {
+		// "And" joins this to what each site and directory already demands, so nothing they closed is opened here.
+		b.WriteString("<Location \"/\">\n  AuthMerging And\n  <RequireAll>\n    Require all granted\n")
+		for _, a := range list {
+			b.WriteString("    Require not ip " + a + "\n")
+		}
+		b.WriteString("  </RequireAll>\n</Location>\n")
+		return b.String()
+	}
 	for _, a := range list {
 		b.WriteString("deny " + a + ";\n")
 	}
@@ -89,6 +98,8 @@ func InFile() []string {
 	for _, l := range sys.ReadLines(ConfFile) {
 		if v, ok := strings.CutPrefix(l, "deny "); ok {
 			out = append(out, strings.TrimSuffix(v, ";"))
+		} else if v, ok := strings.CutPrefix(strings.TrimSpace(l), "Require not ip "); ok {
+			out = append(out, v)
 		}
 	}
 	return out
@@ -109,15 +120,15 @@ func bansSync() (added, removed []string, err error) {
 	if err := sys.WriteFile(ConfFile, bansText(want), 0o644); err != nil {
 		return nil, nil, err
 	}
-	if out, ok := sys.Run("nginx", "-t"); !ok {
+	if out, ok := web.Test(); !ok {
 		if had {
 			sys.WriteFile(ConfFile, string(old), 0o644)
 		} else {
 			os.Remove(ConfFile)
 		}
-		return nil, nil, fmt.Errorf("nginx does not accept the new list, the one before stays: %s", out)
+		return nil, nil, fmt.Errorf("%s does not accept the new list, the one before stays: %s", web.Name(), out)
 	}
-	nginx.Reload()
+	web.Reload()
 	return sys.Minus(want, have), sys.Minus(have, want), nil
 }
 
@@ -137,14 +148,14 @@ func Command(args []string) {
 	case "cloudflare":
 		cmdBansCloudflare(args)
 	case "on":
-		if !nginx.Present() {
-			sys.Die("no nginx on this server: cf-origin bans works through nginx")
+		if !web.Present() {
+			sys.Die("no nginx and no Apache on this server: cf-origin bans works through the web server")
 		}
 		if !fail2ban.Running() {
 			sys.Die("fail2ban is not running here, so there are no bans to follow")
 		}
 		if !sys.Exists(sys.NginxConf) {
-			sys.Die("run `cf-origin install` first: without it nginx does not know the visitors' addresses")
+			sys.Die("run `cf-origin install` first: without it the web server does not know the visitors' addresses")
 		}
 		sys.Lock()
 		added, _, err := bansSync()
@@ -154,8 +165,8 @@ func Command(args []string) {
 		cfg.Bans = true
 		config.Save(cfg)
 		cron.Write(cfg)
-		sys.Logf("bans: on (%d addresses denied in nginx)", len(InFile()))
-		fmt.Printf("On. nginx now answers 403 to the %d addresses fail2ban has banned (%d new in this run),\n", len(InFile()), len(added))
+		sys.Logf("bans: on (%d addresses denied in %s)", len(InFile()), web.Name())
+		fmt.Printf("On. %s now answers 403 to the %d addresses fail2ban has banned (%d new in this run),\n", web.Name(), len(InFile()), len(added))
 		fmt.Println("and a run every minute follows fail2ban's bans and unbans (" + sys.CronFile + ").")
 		fmt.Println("See them with: cf-origin bans list     Switch off with: cf-origin bans off")
 	case "off":
@@ -168,12 +179,12 @@ func Command(args []string) {
 		cron.Write(cfg)
 		if sys.Exists(ConfFile) {
 			os.Remove(ConfFile)
-			if _, ok := sys.Run("nginx", "-t"); ok {
-				nginx.Reload()
+			if _, ok := web.Test(); ok {
+				web.Reload()
 			}
 		}
 		sys.Logf("bans: off")
-		fmt.Println("Off. nginx no longer turns away the addresses fail2ban has banned.")
+		fmt.Println("Off. " + web.Name() + " no longer turns away the addresses fail2ban has banned.")
 	case "sync":
 		if !cfg.Bans {
 			sys.Die("not switched on. First: cf-origin bans on")
@@ -186,9 +197,9 @@ func Command(args []string) {
 		}
 		cfBansAfterSync(cfg)
 		if len(added)+len(removed) > 0 {
-			sys.Note("bans: nginx now denies %d addresses (added: %s; removed: %s)", len(InFile()), sys.OrNone(added), sys.OrNone(removed))
+			sys.Note("bans: %s now denies %d addresses (added: %s; removed: %s)", web.Name(), len(InFile()), sys.OrNone(added), sys.OrNone(removed))
 		} else {
-			sys.Say("bans: no change, nginx denies %d addresses", len(InFile()))
+			sys.Say("bans: no change, %s denies %d addresses", web.Name(), len(InFile()))
 		}
 	case "list":
 		if !cfg.Bans {
@@ -196,7 +207,7 @@ func Command(args []string) {
 			return
 		}
 		list := InFile()
-		fmt.Printf("nginx denies %d addresses, all banned by fail2ban:\n", len(list))
+		fmt.Printf("%s denies %d addresses, all banned by fail2ban:\n", web.Name(), len(list))
 		for _, a := range list {
 			fmt.Println("  " + a)
 		}
@@ -210,28 +221,27 @@ func Status(r *report.Report, cfg config.Config) {
 	if !cfg.Bans {
 		return
 	}
-	fmt.Println("bans (fail2ban's bans, kept by nginx for web visitors):")
+	r.Section("bans (fail2ban's bans, kept by " + web.Name() + " for web visitors)")
 	if !sys.Exists(ConfFile) {
 		r.Bad("switched on, but %s is missing: run cf-origin bans sync", ConfFile)
 		return
 	}
-	full, _ := sys.Run("nginx", "-T")
 	have := InFile()
-	if len(have) > 0 && !strings.Contains(full, "deny "+have[0]+";") {
-		r.Bad("%s exists but nginx does not read it", ConfFile)
+	if len(have) > 0 && !strings.Contains(web.Dump(), " "+have[0]) {
+		r.Bad("%s exists but %s does not read it", ConfFile, web.Name())
 	}
 	want, skipped := bannable(fail2ban.Banned(), sys.ReadLines(sys.StateDir+"/ranges"))
 	late := len(sys.Minus(want, have)) + len(sys.Minus(have, want))
 	switch {
 	case late == 0:
-		r.Ok("nginx denies the %d addresses fail2ban has banned now", len(have))
+		r.Ok("%s denies the %d addresses fail2ban has banned now", web.Name(), len(have))
 	case late <= 5:
-		r.Ok("nginx denies %d addresses; %d changes of the last minute are not in yet", len(have), late)
+		r.Ok("%s denies %d addresses; %d changes of the last minute are not in yet", web.Name(), len(have), late)
 	default:
-		r.Bad("nginx's list is %d changes behind fail2ban: is the cron run working? (cf-origin bans sync)", late)
+		r.Bad("%s's list is %d changes behind fail2ban: is the cron run working? (cf-origin bans sync)", web.Name(), late)
 	}
 	if skipped > 0 {
-		r.Info("%d banned entries are never denied in nginx (Cloudflare's, this server's own, trusted or private addresses)", skipped)
+		r.Info("%d banned entries are never denied in the web server (Cloudflare's, this server's own, trusted or private addresses)", skipped)
 	}
 	cfBansStatus(r, cfg)
 	if b, _ := os.ReadFile(sys.CronFile); !strings.Contains(string(b), "bans sync") {
@@ -356,11 +366,11 @@ func cmdBansCloudflare(args []string) {
 		cfg.BansCF = false
 		config.Save(cfg)
 		sys.Logf("bans: Cloudflare off (%d rules removed)", removed)
-		fmt.Printf("Off. %d rules removed at Cloudflare. nginx goes on turning the banned addresses away.\n", removed)
+		fmt.Printf("Off. %d rules removed at Cloudflare. %s goes on turning the banned addresses away.\n", removed, web.Name())
 		return
 	}
 	if !cfg.Bans {
-		sys.Die("first: cf-origin bans on   (nginx is the layer that acts within the minute; Cloudflare comes on top of it)")
+		sys.Die("first: cf-origin bans on   (the web server is the layer that acts within the minute; Cloudflare comes on top of it)")
 	}
 	if token == "" {
 		sys.Die("not connected to Cloudflare. First: cf-origin cloudflare connect")

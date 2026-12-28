@@ -57,6 +57,10 @@ func Uninstall(args []string) {
 			}
 			fmt.Printf("  plesk bin site --update %s -certificate-name '%s'\n", d, name)
 		}
+		wm, _ := filepath.Glob(sys.StateDir + "/cert-webmail-before-*")
+		for _, f := range wm {
+			fmt.Printf("  plesk bin domain_pref --update %s -webmail_certificate '%s'\n", strings.TrimPrefix(filepath.Base(f), "cert-webmail-before-"), strings.Join(sys.ReadLines(f), ""))
+		}
 		fmt.Println("  (only with the proxy off, or while that certificate is still valid: \"Full (strict)\" refuses an expired one.)")
 	}
 	os.Remove(sys.CronFile)
@@ -77,7 +81,7 @@ func Uninstall(args []string) {
 	}
 	os.Remove(bans.ConfFile)
 	if lock.IsOn() {
-		os.Remove(lock.ConfFile)
+		lock.RemoveFiles()
 		fmt.Println("lock: taken off (nginx answers every HTTPS client again)")
 	}
 	if sys.Exists(sys.NginxConf) {

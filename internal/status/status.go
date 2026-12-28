@@ -1,6 +1,7 @@
 package status
 
 import (
+	"encoding/json"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -14,14 +15,17 @@ import (
 	"github.com/sonole/cf-origin/internal/cert"
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/cfranges"
+	"github.com/sonole/cf-origin/internal/checks"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/fail2ban"
 	"github.com/sonole/cf-origin/internal/lock"
+	"github.com/sonole/cf-origin/internal/mail"
 	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/practices"
 	"github.com/sonole/cf-origin/internal/release"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/vhosts"
 )
 
 // AccessLogs finds the access logs of one web server that were written in the last day.
@@ -111,11 +115,27 @@ var setRealIPLine = regexp.MustCompile(`(?m)^\s*set_real_ip_from`)
 var cfHeaderLine = regexp.MustCompile(`(?m)^\s*real_ip_header\s+CF-Connecting-IP`)
 var apacheModule = regexp.MustCompile(`(?i)remoteip|rpaf`)
 
-func Command() {
+// Command is `cf-origin status`: the check on the screen, as JSON (--json), or for cron (--mail: silent, and a
+// mail when the failures are not the ones of the run before).
+func Command(args []string) {
 	sys.NeedRoot()
+	asJSON, byMail := false, false
+	for _, a := range args {
+		switch a {
+		case "--json":
+			asJSON = true
+		case "--mail":
+			byMail = true
+		default:
+			sys.Die("usage: cf-origin status [--json | --mail]")
+		}
+	}
 	cfg := config.Load()
-	r := &report.Report{}
-	fmt.Printf("cf-origin %s on %s | system: %s | %s\n", sys.Version, sys.Hostname(), sys.Platform(), time.Now().Format("2006-01-02 15:04:05 MST"))
+	r := &report.Report{Silent: asJSON || byMail}
+	started := time.Now()
+	if !r.Silent {
+		fmt.Printf("cf-origin %s on %s | system: %s | %s\n", sys.Version, sys.Hostname(), sys.Platform(), started.Format("2006-01-02 15:04:05 MST"))
+	}
 
 	if self := sys.SelfPath(); self == sys.BinPath {
 		r.Ok("installed at %s", sys.BinPath)
@@ -140,7 +160,7 @@ func Command() {
 		r.Bad("no ranges on record: run cf-origin refresh")
 	}
 
-	fmt.Println("Cloudflare's list:")
+	r.Section("Cloudflare's list")
 	if live, err := cfranges.Fetch(); err != nil {
 		r.Warn("could not fetch Cloudflare's list now, so it was not compared")
 	} else if sys.Equal(live, ranges) {
@@ -149,7 +169,7 @@ func Command() {
 		r.Bad("Cloudflare's list differs from this server's: run cf-origin refresh")
 	}
 
-	fmt.Println("nginx:")
+	r.Section("nginx")
 	if nginx.Present() {
 		if cur, err := os.ReadFile(sys.NginxConf); err != nil {
 			r.Bad("%s is not there: run cf-origin refresh", sys.NginxConf)
@@ -177,7 +197,7 @@ func Command() {
 		r.Info("not installed")
 	}
 
-	fmt.Println("what the logs show (last 2000 requests of the logs written today):")
+	r.Section("what the logs show (last 2000 requests of the logs written today)")
 	for _, kind := range []string{"nginx", "apache"} {
 		files := AccessLogs(kind)
 		if len(files) == 0 {
@@ -210,7 +230,7 @@ func Command() {
 		}
 	}
 
-	fmt.Println("fail2ban:")
+	r.Section("fail2ban")
 	if !cfg.UseFail2ban() {
 		r.Info("not used")
 	} else if !fail2ban.Running() {
@@ -238,7 +258,7 @@ func Command() {
 		}
 	}
 
-	fmt.Println("upkeep:")
+	r.Section("upkeep")
 	if cfg.Cron {
 		line := ""
 		for _, l := range sys.ReadLines(sys.CronFile) {
@@ -289,6 +309,14 @@ func Command() {
 	if cfg.Email != "" {
 		if sys.Have("sendmail") || sys.Exists("/usr/sbin/sendmail") {
 			r.Ok("mail goes to %s (try it: cf-origin test-mail)", cfg.Email)
+			switch b, _ := os.ReadFile(sys.CronFile); {
+			case !cfg.Cron || !cfg.Check:
+				r.Info("no daily self-check by mail (cf-origin install --yes --check)")
+			case strings.Contains(string(b), "status --mail"):
+				r.Ok("this check runs daily from cron and mails when a check fails")
+			default:
+				r.Bad("the daily self-check is switched on but has no cron line: run cf-origin install --yes")
+			}
 		} else {
 			r.Bad("mail to %s is wanted but there is no sendmail on this server", cfg.Email)
 		}
@@ -321,7 +349,7 @@ func Command() {
 	}
 
 	if certs, _ := filepath.Glob(sys.StateDir + "/certs/*"); len(certs) > 0 {
-		fmt.Println("origin certificates installed by cf-origin:")
+		r.Section("origin certificates installed by cf-origin")
 		for _, c := range certs {
 			domain := filepath.Base(c)
 			stored, err := cert.Read(c)
@@ -339,14 +367,22 @@ func Command() {
 				r.Bad("%s: only %d days left", domain, days)
 			}
 			cert.PresentedCheck(r, domain, stored)
+			if cert.WebmailFollows(domain) {
+				cert.PresentedCheck(r, "webmail."+domain, stored)
+			}
 		}
 	}
 
 	bans.Status(r, cfg)
 	lock.Status(r)
+	if sites := vhosts.Sites(); len(sites) > 0 {
+		checks.DNS(r, sites)
+		checks.Exposure(r, sites, lock.IsOn())
+		checks.Apps(r, vhosts.Roots())
+	}
 
 	if token := cfapi.Token(); token != "" {
-		fmt.Println("Cloudflare account (API):")
+		r.Section("Cloudflare account (API)")
 		var v struct {
 			Status    string `json:"status"`
 			ExpiresOn string `json:"expires_on"`
@@ -385,6 +421,25 @@ func Command() {
 		}
 	}
 
+	if asJSON {
+		result := "ok"
+		if r.Failed > 0 {
+			result = "failed"
+		}
+		out, _ := json.MarshalIndent(map[string]any{
+			"version": sys.Version, "host": sys.Hostname(), "system": sys.Platform(), "time": started.Format(time.RFC3339),
+			"result": result, "failed": r.Failed, "warnings": r.Warned, "checks": r.Items,
+		}, "", "  ")
+		fmt.Println(string(out))
+		if r.Failed > 0 {
+			os.Exit(1)
+		}
+		return
+	}
+	if byMail {
+		mailResult(cfg, r)
+		return
+	}
 	fmt.Println()
 	if r.Failed == 0 {
 		if r.Warned > 0 {
@@ -395,5 +450,33 @@ func Command() {
 		return
 	}
 	fmt.Printf("RESULT: %d checks FAILED, %d warnings\n", r.Failed, r.Warned)
+	os.Exit(1)
+}
+
+// mailResult is the end of the daily run from cron. It mails when the failures differ from those of the run
+// before: new ones, or all gone. The same failure is not mailed every day.
+func mailResult(cfg config.Config, r *report.Report) {
+	mark := sys.StateDir + "/status-failures"
+	now := r.Lines("fail")
+	before := sys.ReadLines(mark)
+	if len(now) == 0 {
+		os.Remove(mark)
+		if len(before) > 0 {
+			sys.Logf("status: all checks pass again")
+			mail.Notify(cfg, "self-check: all checks pass again", "The daily self-check found no failure any more. These were reported before:\n\n  "+strings.Join(before, "\n  "))
+		}
+		return
+	}
+	sys.WriteFile(mark, strings.Join(now, "\n")+"\n", 0o644)
+	if sys.Equal(now, before) {
+		os.Exit(1)
+	}
+	sys.Logf("status: %d checks FAILED (%s)", len(now), now[0])
+	body := fmt.Sprintf("The daily self-check found %d failure(s):\n\n  %s\n", len(now), strings.Join(now, "\n  "))
+	if w := r.Lines("warn"); len(w) > 0 {
+		body += "\nWarnings:\n\n  " + strings.Join(w, "\n  ") + "\n"
+	}
+	body += "\nThe whole picture: cf-origin status\nThis is mailed once; the next mail comes when the failures change or are gone."
+	mail.Notify(cfg, fmt.Sprintf("self-check: %d FAILED", len(now)), body)
 	os.Exit(1)
 }

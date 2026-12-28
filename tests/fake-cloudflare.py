@@ -45,6 +45,11 @@ class H(BaseHTTPRequestHandler):
         if path == "/zones":
             name = q.get("name", [""])[0]
             return self.send(200, [{"id": "z1", "name": name, "status": "active"}] if name == "shop.example" else [])
+        if path == "/zones/z1/dns_records":
+            recs = [{"name": "shop.example", "type": "A", "content": "173.245.48.10", "proxied": True},
+                    {"name": "mail.shop.example", "type": "A", "content": "203.0.113.5", "proxied": False},
+                    {"name": "old.shop.example", "type": "A", "content": "203.0.113.5", "proxied": False}]
+            return self.send(200, recs if q.get("page", ["1"])[0] == "1" else [])
         if path == "/zones/z1/dnssec":
             if method == "PATCH":
                 st["dnssec"] = "pending" if body.get("status") == "active" else "disabled"

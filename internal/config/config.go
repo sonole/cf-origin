@@ -15,13 +15,14 @@ type Config struct {
 	Fail2ban   string // auto | yes | no
 	Email      string
 	From       string // sender of the mail; empty: root@ this host
+	Check      bool   // a daily self-check from cron that mails when a check fails
 	Bans       bool   // nginx denies the addresses fail2ban has banned
 	BansCF     bool   // and Cloudflare blocks them too, through the API
 	UpgradeURL string // empty: the releases on GitHub; else a URL of the program, {arch} is replaced
 }
 
 func defaultConfig() Config {
-	return Config{Cron: true, Schedule: "daily", Fail2ban: "auto"}
+	return Config{Cron: true, Schedule: "daily", Fail2ban: "auto", Check: true}
 }
 
 func parseConfig(text string) Config {
@@ -47,6 +48,8 @@ func parseConfig(text string) Config {
 			c.Email = v
 		case "NOTIFY_FROM":
 			c.From = v
+		case "DAILY_CHECK":
+			c.Check = v != "no"
 		case "BLOCK_BANNED":
 			c.Bans = v == "yes"
 		case "BLOCK_AT_CLOUDFLARE":
@@ -63,8 +66,8 @@ func parseConfig(text string) Config {
 func (c Config) text() string {
 	yn := map[bool]string{true: "yes", false: "no"}
 	return fmt.Sprintf("# cf-origin settings. Change them with `cf-origin install`, or edit and run `cf-origin install --yes`.\n"+
-		"CONFIG_VERSION=1\nCRON=%s\nCRON_SCHEDULE=%s\nFAIL2BAN=%s\nNOTIFY_EMAIL=%s\nNOTIFY_FROM=%s\nBLOCK_BANNED=%s\nBLOCK_AT_CLOUDFLARE=%s\nUPGRADE_URL=%s\n",
-		yn[c.Cron], c.Schedule, c.Fail2ban, c.Email, c.From, yn[c.Bans], yn[c.BansCF], c.UpgradeURL)
+		"CONFIG_VERSION=1\nCRON=%s\nCRON_SCHEDULE=%s\nFAIL2BAN=%s\nNOTIFY_EMAIL=%s\nNOTIFY_FROM=%s\nDAILY_CHECK=%s\nBLOCK_BANNED=%s\nBLOCK_AT_CLOUDFLARE=%s\nUPGRADE_URL=%s\n",
+		yn[c.Cron], c.Schedule, c.Fail2ban, c.Email, c.From, yn[c.Check], yn[c.Bans], yn[c.BansCF], c.UpgradeURL)
 }
 
 func Load() Config {

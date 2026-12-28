@@ -20,6 +20,11 @@ func Write(cfg config.Config) {
 		}
 		text += "# Written by cf-origin: follow Cloudflare's address ranges.\n" + when + " root " + sys.BinPath + " refresh --quiet\n"
 	}
+	if cfg.Cron && cfg.Check && cfg.Email != "" {
+		h, _ := os.Hostname()
+		text += fmt.Sprintf("# Written by cf-origin: the daily self-check, which mails when a check fails.\n%d 5 * * * root %s status --mail >/dev/null 2>&1\n",
+			crc32.ChecksumIEEE([]byte(h))%60, sys.BinPath)
+	}
 	if cfg.Bans {
 		text += "# Written by cf-origin: nginx follows fail2ban's bans.\n* * * * * root " + sys.BinPath + " bans sync --quiet >/dev/null 2>&1\n"
 	}

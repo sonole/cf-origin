@@ -35,11 +35,13 @@ func Env(name, def string) string {
 }
 
 var (
-	BinPath       = Env("CF_ORIGIN_BIN", "/usr/local/sbin/cf-origin")
-	EtcDir        = Env("CF_ORIGIN_ETC", "/etc/cf-origin")
-	StateDir      = Env("CF_ORIGIN_STATE", "/var/lib/cf-origin")
-	LogFile       = Env("CF_ORIGIN_LOG", "/var/log/cf-origin.log")
-	NginxConf     = Env("CF_ORIGIN_NGINX_CONF", "/etc/nginx/conf.d/00-cf-origin-realip.conf")
+	BinPath  = Env("CF_ORIGIN_BIN", "/usr/local/sbin/cf-origin")
+	EtcDir   = Env("CF_ORIGIN_ETC", "/etc/cf-origin")
+	StateDir = Env("CF_ORIGIN_STATE", "/var/lib/cf-origin")
+	LogFile  = Env("CF_ORIGIN_LOG", "/var/log/cf-origin.log")
+	// NginxConf is the file that makes the web server take the visitor's address from Cloudflare's header: nginx's,
+	// or Apache's where Apache faces Cloudflare itself.
+	NginxConf     = Env("CF_ORIGIN_NGINX_CONF", WebConfDir()+"/00-cf-origin-realip.conf")
 	URLV4         = Env("CF_ORIGIN_URL_V4", "https://www.cloudflare.com/ips-v4")
 	URLV6         = Env("CF_ORIGIN_URL_V6", "https://www.cloudflare.com/ips-v6")
 	F2bFile       = "/etc/fail2ban/jail.d/zz-cf-origin.local"
@@ -112,6 +114,37 @@ func Hostname() string {
 	}
 	h, _ := os.Hostname()
 	return h
+}
+
+// Web names the web server that faces Cloudflare: "nginx" (also when it stands in front of an Apache), "apache"
+// when there is no nginx, or "" when there is neither.
+func Web() string {
+	switch {
+	case Have("nginx"):
+		return "nginx"
+	case Have("apache2ctl") || Have("httpd") || Have("apachectl"):
+		return "apache"
+	}
+	return ""
+}
+
+// ApacheRoot is the directory of Apache's configuration.
+func ApacheRoot() string {
+	if Exists("/etc/apache2") {
+		return "/etc/apache2"
+	}
+	return "/etc/httpd"
+}
+
+// WebConfDir is where a file is read by the whole web server.
+func WebConfDir() string {
+	if Web() != "apache" {
+		return "/etc/nginx/conf.d"
+	}
+	if d := ApacheRoot() + "/conf-enabled"; Exists(d) {
+		return d
+	}
+	return ApacheRoot() + "/conf.d"
 }
 
 func Platform() string {

@@ -130,6 +130,23 @@ t "nginx still passes its test" nginx -t
 t "the next refresh goes through" $CF refresh
 t "status passes again" $CF status
 
+echo "== status as JSON, and the daily self-check by mail"
+t "the cron file holds the daily self-check" grep -q ' 5 \* \* \* root .* status --mail' /etc/cron.d/cf-origin
+t "status says that it runs daily" bash -c "$CF status | grep -q 'ok    this check runs daily from cron'"
+t "status --json is JSON with every check and the result" bash -c "$CF status --json > /tmp/s.json && python3 -c \"import json; d=json.load(open('/tmp/s.json')); assert d['result']=='ok' and d['failed']==0 and len(d['checks'])>10 and all(c['level'] in ('ok','warn','info','fail') and c['text'] for c in d['checks']) and any(c['section']=='nginx' for c in d['checks'])\""
+: > /tmp/mail.txt
+t "the daily run is silent and sends nothing while all is well" bash -c "[ -z \"\$($CF status --mail 2>&1)\" ] && ! test -s /tmp/mail.txt"
+cp $CONF /tmp/realip.keep; echo "# emptied by the test" > $CONF; nginx -s reload; sleep 1
+t "status --json reports a failure and exits 1" bash -c "! $CF status --json > /tmp/s2.json; python3 -c \"import json; d=json.load(open('/tmp/s2.json')); assert d['result']=='failed' and d['failed']>=1 and any(c['level']=='fail' for c in d['checks'])\""
+t "the daily run mails the failure" bash -c "! $CF status --mail; grep -q 'self-check: [0-9]* FAILED' /tmp/mail.txt && grep -q 'nginx: ' /tmp/mail.txt"
+: > /tmp/mail.txt
+t "the same failure is not mailed again the next day" bash -c "! $CF status --mail; ! test -s /tmp/mail.txt"
+cp /tmp/realip.keep $CONF; nginx -s reload; sleep 1
+t "when it is fixed, one mail says so" bash -c "$CF status --mail && grep -q 'all checks pass again' /tmp/mail.txt"
+: > /tmp/mail.txt
+t "install --no-check takes the cron line out, --check puts it back" bash -c "$CF install --yes --no-check >/dev/null 2>&1; ! grep -q 'status --mail' /etc/cron.d/cf-origin && $CF install --yes --check >/dev/null 2>&1; grep -q 'status --mail' /etc/cron.d/cf-origin"
+: > /tmp/mail.txt
+
 echo "== fail2ban"
 fail2ban-client set sshd banip 173.245.48.7 >/dev/null 2>&1   # a ban set by hand goes past ignoreip
 t "status notices a Cloudflare address that is banned" bash -c "$CF status | grep -q 'FAIL  1 Cloudflare addresses are banned right now'"
@@ -305,6 +322,40 @@ t "a read-only token can check but not set, and says why" bash -c "$CF cloudflar
 t "disconnect removes the token and says to delete it at Cloudflare" bash -c "$CF cloudflare disconnect | grep -q 'delete it there too' && test ! -e $TOK"
 t "status has no Cloudflare section when disconnected" bash -c "$CF status > /tmp/c10.out; ! grep -q 'Cloudflare account (API)' /tmp/c10.out"
 unset CF_ORIGIN_API
+echo "== checks beyond the installation: DNS and mail records, what gives the address away, applications"
+(python3 /src/tests/fake-dns.py 8053 >/dev/null 2>&1 &); sleep 1
+export CF_ORIGIN_RESOLVER=127.0.0.1:8053 CF_ORIGIN_OWN_ADDRESSES=203.0.113.5
+dns() { echo "$1" > /tmp/dns.json; }
+export -f dns
+unhost() { grep -v "$1" /etc/hosts > /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts; } # sed -i cannot replace this file in a container
+NSCF='"NS": ["a.ns.cloudflare.com", "b.ns.cloudflare.com"]'
+dns "{\"shop.example\": {$NSCF}}"
+t "a domain without mail and without DNSSEC: said, and no warning" bash -c "$CF status > /tmp/d1.out; grep -q -- '-     shop.example: no DNSSEC' /tmp/d1.out && grep -q 'shop.example: receives no mail (no MX)' /tmp/d1.out && grep -q 'RESULT: ok$' /tmp/d1.out || { grep -v '  ok  ' /tmp/d1.out; false; }"
+dns "{\"shop.example\": {$NSCF, \"MX\": [\"mail.shop.example\"], \"DS\": [\"2371 13 2 0123ABCD\"]}}"
+t "mail without SPF and DMARC: two warnings, and DNSSEC seen at the registry" bash -c "$CF status > /tmp/d2.out; grep -q 'ok    shop.example: DNSSEC is complete, the registry holds the DS record (key tag 2371)' /tmp/d2.out && grep -q 'warn  shop.example: no SPF record' /tmp/d2.out && grep -q 'warn  shop.example: no DMARC record' /tmp/d2.out && grep -q 'RESULT: ok, 2 warnings' /tmp/d2.out || { grep -v '  ok  ' /tmp/d2.out; false; }"
+t "a resolver that fails on DS: the parent zone's own servers are asked" bash -c "dns '{\"shop.example\": {\"NS\": [\"a.ns.cloudflare.com\"], \"DS\": [\"2371 13 2 0123ABCD\"], \"FAIL\": [\"DS\"]}, \"example\": {\"NS\": [\"a.nic.example\"]}, \"a.nic.example\": {\"A\": [\"127.0.0.1\"]}}'; CF_ORIGIN_PARENT_PORT=8053 $CF status | grep -q 'DNSSEC is complete, the registry holds the DS record (key tag 2371)'"
+t "and when those cannot be asked either, it is said, not guessed" bash -c "dns '{\"shop.example\": {\"NS\": [\"a.ns.cloudflare.com\"], \"FAIL\": [\"DS\"]}}'; $CF status | grep -q -- '-     shop.example: DNSSEC could not be looked up'"
+dns "{\"shop.example\": {$NSCF, \"MX\": [\"mail.shop.example\"], \"TXT\": [\"some-verification=1\", \"v=spf1 mx -all\"]}, \"_dmarc.shop.example\": {\"TXT\": [\"v=DMARC1; p=quarantine; adkim=s\"]}, \"default._domainkey.shop.example\": {\"TXT\": [\"v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA\"]}}"
+t "SPF, DMARC and DKIM in place: three ok lines" bash -c "$CF status > /tmp/d3.out; grep -q 'ok    shop.example: SPF: v=spf1 mx -all' /tmp/d3.out && grep -q 'ok    shop.example: DMARC: v=DMARC1; p=quarantine' /tmp/d3.out && grep -q 'ok    shop.example: DKIM key published (selector \"default\")' /tmp/d3.out"
+t "an SPF record that lets everybody send is a warning" bash -c "dns '{\"shop.example\": {\"NS\": [\"a.ns.cloudflare.com\"], \"MX\": [\"mail.shop.example\"], \"TXT\": [\"v=spf1 +all\"]}}'; $CF status | grep -q 'warn  shop.example: the SPF record lets everybody send'"
+dns "{\"shop.example\": {$NSCF, \"MX\": [\"mail.shop.example\"], \"TXT\": [\"v=spf1 mx -all\"]}, \"_dmarc.shop.example\": {\"TXT\": [\"v=DMARC1; p=reject\"]}}"
+echo "203.0.113.5 mail.shop.example ftp.shop.example old.shop.example" >> /etc/hosts
+t "without a token the usual names are tried: the mail name is explained, another one is a warning" bash -c "$CF status > /tmp/e1.out; grep -q -- '-     shop.example: mail.shop.example resolve(s) to this server. Mail needs that' /tmp/e1.out && grep -q 'warn  shop.example: ftp.shop.example resolve(s) straight to this server' /tmp/e1.out && grep -q 'the usual names were tried' /tmp/e1.out && grep -q 'cf-origin lock closes that way' /tmp/e1.out || { sed -n '/gives this/,/^[a-zA-Z]/p' /tmp/e1.out; false; }"
+export CF_ORIGIN_API=http://127.0.0.1:8098; $CF cloudflare connect --token-file /tmp/tok.good >/dev/null
+t "with a token the zone's real records are read: a forgotten name is found" bash -c "$CF status > /tmp/e2.out; grep -q 'warn  shop.example: old.shop.example resolve(s) straight to this server' /tmp/e2.out && ! grep -q 'usual names' /tmp/e2.out || { sed -n '/gives this/,/^[a-zA-Z]/p' /tmp/e2.out; false; }"
+$CF cloudflare disconnect >/dev/null; unset CF_ORIGIN_API
+unhost 'mail.shop.example ftp.shop.example'
+t "no name points here: one ok line" bash -c "$CF status | grep -q 'ok    shop.example: no name was found that resolves to this server'"
+mkdir -p /srv/app/public /srv/app/bootstrap /srv/blog; touch /srv/app/artisan; echo "\$middleware->trustProxies(at: '*');" > /srv/app/bootstrap/app.php; echo "<?php define('DB_NAME', 'x');" > /srv/blog/wp-config.php
+printf 'server { listen 80; server_name app.shop.example; root /srv/app/public; }\nserver { listen 80; server_name blog.shop.example; root /srv/blog; }\n' > /etc/nginx/conf.d/apps.conf; nginx -s reload; sleep 1
+echo "173.245.48.10 app.shop.example blog.shop.example" >> /etc/hosts
+t "applications: Laravel trusting every proxy is a warning, a plain WordPress is fine" bash -c "$CF status > /tmp/a1.out; grep -q \"warn  app.shop.example: Laravel trusts every proxy\" /tmp/a1.out && grep -q 'ok    blog.shop.example: WordPress takes the visitor.s address from nginx' /tmp/a1.out || { sed -n '/^applications/,/^[A-Z]/p' /tmp/a1.out; false; }"
+echo "\$middleware->trustProxies(at: '127.0.0.1');" > /srv/app/bootstrap/app.php
+t "fixed in the application: the warning is gone" bash -c "$CF status | grep -q 'ok    app.shop.example: Laravel trusts named proxies only'"
+t "warnings never fail the check, and the daily mail stays silent about them" bash -c "dns '{\"shop.example\": {\"NS\": [\"a.ns.cloudflare.com\"], \"MX\": [\"mail.shop.example\"]}}'; : > /tmp/mail.txt; $CF status --mail && ! test -s /tmp/mail.txt"
+rm -f /etc/nginx/conf.d/apps.conf; nginx -s reload; unhost 'app.shop.example blog.shop.example'
+dns "{\"shop.example\": {$NSCF}}"; unset CF_ORIGIN_OWN_ADDRESSES
+
 echo "== lock: only Cloudflare may use HTTPS here (a stand-in for Cloudflare's edge on 127.0.0.1:8443)"
 cd /tmp
 openssl req -x509 -newkey rsa:2048 -nodes -keyout pull.key -out /srv/lists/pullca.pem -days 60 -subj "/O=CloudFlare, Inc./CN=origin-pull.cloudflare.net" >/dev/null 2>&1
@@ -346,6 +397,29 @@ export CF_ORIGIN_API=http://127.0.0.1:8098; $CF cloudflare connect --token-file 
 t "with a token, lock switches Authenticated Origin Pulls on at Cloudflare itself" bash -c "$CF lock --yes > /tmp/l6.out 2>&1; grep -q 'PATCH /zones/z1/settings/tls_client_auth \"on\"' /tmp/cfapi/calls && grep -q 'Authenticated Origin Pulls is now on at Cloudflare' /tmp/l6.out && test -f $LOCK"
 : > /tmp/cfapi/calls
 t "a second lock finds it on and changes nothing at Cloudflare" bash -c "$CF lock --yes > /tmp/l7.out 2>&1; grep -q 'Authenticated Origin Pulls is on at Cloudflare' /tmp/l7.out && ! grep -q PATCH /tmp/cfapi/calls"
+echo "== lock for some sites only (the others stay open)"
+$CF unlock >/dev/null; INC=/etc/nginx/cf-origin-lock-site.inc
+printf 'server { listen 443 ssl; server_name open.example; ssl_certificate /tmp/good.pem; ssl_certificate_key /tmp/good.key; location / { return 200 "open"; } }\n' > /etc/nginx/conf.d/open.conf; nginx -s reload; sleep 1
+code() { curl -sk -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" ${2:+-H "Host: $2"} "https://$1/"; }; export -f code
+t "the whole-server lock is refused with a site off the proxy, and names the way for single sites" bash -c "! $CF lock --yes > /tmp/s0.out 2>&1; grep -q 'open.example is NOT behind' /tmp/s0.out && grep -q 'cf-origin lock --site' /tmp/s0.out && test ! -e $LOCK"
+t "--site with a name that is no site of the server is refused" bash -c "! $CF lock --yes --site nosuch.example 2>&1 | grep -q 'is not a site of this server' || true; ! $CF lock --yes --site nosuch.example >/dev/null 2>&1"
+t "--site with a site off the proxy is refused" bash -c "! $CF lock --yes --site open.example > /tmp/s1.out 2>&1; grep -q 'would stop working for visitors' /tmp/s1.out"
+t "without a panel it names the one line to add, leaves an empty file for it, and locks nothing yet" bash -c "! $CF lock --yes --site shop.example > /tmp/s2.out 2>&1; grep -q 'include $INC;' /tmp/s2.out && test -f $INC && ! grep -q ssl_verify_client $INC && [ \"\$(code shop.example)\" != 400 ] || { cat /tmp/s2.out; false; }"
+sed -i "s#server_name shop.example;#& include $INC;#" /etc/nginx/conf.d/shop.conf
+t "the line can be added while the file is empty" bash -c "nginx -t 2>/dev/null && nginx -s reload && sleep 1 && [ \"\$(code shop.example)\" != 400 ]"
+t "lock --site: on for that site, with the proof both ways" bash -c "$CF lock --yes --site shop.example > /tmp/s3.out 2>&1; grep -q 'shop.example answers through Cloudflare' /tmp/s3.out && grep -q 'shop.example, asked directly without Cloudflare.s certificate: refused (400)' /tmp/s3.out && grep -q ssl_verify_client $INC && test ! -e $LOCK || { cat /tmp/s3.out; false; }"
+sleep 1
+t "the locked site refuses a direct visitor, the other site answers him" bash -c '[ "$(code shop.example)" = 400 ] && [ "$(code open.example)" = 200 ]'
+t "asking for the locked site under the open site's name is refused too" bash -c 'c=$(code open.example shop.example); [ "$c" = 421 ] || [ "$c" = 403 ]'
+t "through the edge the locked site answers" bash -c '[ "$(curl -sk -o /dev/null -w "%{http_code}" -H "Host: shop.example" https://127.0.0.1:8443/)" != 400 ]'
+t "status knows the lock is for that site only, and passes" bash -c "$CF status > /tmp/s4.out; grep -q 'ok    nginx demands Cloudflare.s certificate for shop.example only' /tmp/s4.out && grep -q 'ok    shop.example, asked directly without Cloudflare.s certificate: refused' /tmp/s4.out && grep -q 'RESULT: ok' /tmp/s4.out || { grep -v '  ok  ' /tmp/s4.out; false; }"
+t "the whole-server lock is refused over it" bash -c "! $CF lock --yes 2>&1 | grep -q 'for some sites only'; ! $CF lock --yes >/dev/null 2>&1"
+cp /tmp/edge-client.pem /tmp/edge-keep.pem; cp /tmp/edge-client.key /tmp/edge-keep.key
+t "the stricter lock works on single sites as well" bash -c "CF_ORIGIN_ZONE_SETTLE=1 CF_ORIGIN_ZONE_POLL=1 CF_ORIGIN_ZONE_TRIES=2 $CF lock --zone-cert > /tmp/s5.out 2>&1; grep -q 'ssl_client_certificate /etc/ssl/cf-origin/zone-ca.pem;' $INC && grep -q 'cf_origin_refuse' $INC && sleep 1 && [ \"\$(code open.example)\" = 200 ] && [ \"\$(code shop.example)\" = 400 ] || { cat /tmp/s5.out; false; }"
+t "unlock: the site is open again, the file is empty, nginx is fine with the line still there" bash -c "$CF unlock > /tmp/s6.out 2>&1; sleep 1; [ \"\$(code shop.example)\" != 400 ] && test -f $INC && ! grep -q ssl_verify_client $INC && test ! -e /etc/nginx/conf.d/00-cf-origin-lock-sites.conf && nginx -t 2>/dev/null && grep -q 'may stay or go' /tmp/s6.out || { cat /tmp/s6.out; false; }"
+cp /tmp/edge-keep.pem /tmp/edge-client.pem; cp /tmp/edge-keep.key /tmp/edge-client.key
+cp /tmp/shop.conf /etc/nginx/conf.d/shop.conf; rm /etc/nginx/conf.d/open.conf; nginx -s reload; sleep 1
+t "(whole-server lock back on for what follows)" bash -c "$CF lock --yes >/dev/null 2>&1 && test -f $LOCK"
 echo "== bans at Cloudflare (API): the banned addresses get IP Access Rules"
 rulesnow() { python3 -c "import json; print(' '.join(sorted(r['configuration']['value'] for r in json.load(open('/tmp/cfapi/state.json')).get('rules', []))))"; }
 export -f rulesnow
@@ -434,6 +508,14 @@ elif [ "$2" = certificate ] && [ "$3" = --create ] && [ -e /tmp/plesk-needs-csr 
 elif [ "$2" = site ] && [ "$3" = --update ] && [ -e /tmp/plesk-slow-cert ]; then
   # As the real one: the web server takes the new certificate up some seconds after the command returns.
   (sleep 6; cp /tmp/good2.pem /etc/ssl/cf-origin/shop.example/cert.pem; cp /tmp/good2.key /etc/ssl/cf-origin/shop.example/key.pem; nginx -s reload) >/dev/null 2>&1 &
+elif [ "$2" = domain_pref ] && [ "$3" = --info ]; then echo "SSL/TLS certificate for webmail: $(cat /tmp/plesk-webmail-cert 2>/dev/null || echo "Lets Encrypt $4")"
+elif [ "$2" = domain_pref ] && [ "$3" = --update ]; then
+  [ -e /tmp/plesk-no-webmail-option ] && { echo "Unknown option -webmail_certificate"; exit 1; }
+  shift 5; echo "$*" > /tmp/plesk-webmail-cert
+elif [ "$1" = sbin ] && [ "$2" = httpdmng ]; then
+  # As the real one: a site's configuration reads its file of additional directives only if the file was there when it was written.
+  f=/tmp/vhosts/$4/conf/vhost_nginx.conf
+  if [ -e "$f" ] && ! grep -q vhost_nginx /etc/nginx/conf.d/shop.conf; then sed -i "s#server_name $4;#& include \"$f\";#" /etc/nginx/conf.d/shop.conf; nginx -s reload; sleep 1; fi
 elif [ "$2" = site ] && [ "$3" = --info ]; then echo "Certificate:          Lets Encrypt $4"
 elif [ "$2" = site ] && [ "$3" = --list ]; then printf 'shop.example\nwww.shop.example\n'
 elif [ "$2" = certificate ] && [ "$3" = --list ]; then echo "none"
@@ -469,7 +551,38 @@ touch /tmp/plesk-slow-cert
 t "on Plesk the check waits until the web server has taken up the new certificate" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good2.pem --key good2.key > /tmp/slow.out 2>&1; grep -q 'waiting for the web server' /tmp/slow.out && grep -q 'shop.example: the server presents this certificate' /tmp/slow.out"
 rm /tmp/plesk-slow-cert
 t "it tells how to go back to the old certificate" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key | grep -q \"certificate-name 'Lets Encrypt shop.example'\""
+# webmail: its own setting in Plesk, changed only when asked for
+export CF_ORIGIN_CERT_WAIT=3
+: > /tmp/plesk-calls.txt
+t "without a webmail name in the DNS nothing is asked or said about webmail" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key > /tmp/w0.out 2>&1; ! grep -qi 'webmail' /tmp/w0.out && ! grep -q domain_pref /tmp/plesk-calls.txt"
+echo "203.0.113.5 webmail.shop.example" >> /etc/hosts
+t "a webmail name that is not behind the proxy is left alone, even with --webmail" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key --webmail > /tmp/w1.out 2>&1; grep -q 'webmail.shop.example is not behind Cloudflare.s proxy' /tmp/w1.out && ! grep -q 'domain_pref --update' /tmp/plesk-calls.txt"
+unhost webmail.shop.example; echo "173.245.48.10 webmail.shop.example" >> /etc/hosts
+t "without a terminal and without the option webmail is left alone, and the option is named" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key > /tmp/w2.out 2>&1; grep -q 'To give it this one as well, add --webmail' /tmp/w2.out && ! grep -q 'domain_pref --update' /tmp/plesk-calls.txt"
+{ sleep 3; cat /tmp/good.key; sleep 2; cat /tmp/good.pem; sleep 2; echo n; } | paste "--domain shop.example" > /tmp/w3.out
+t "guided: it asks about webmail, and 'n' leaves it alone" bash -c "grep -q 'Use this certificate for webmail as well?' /tmp/w3.out && grep -q 'webmail keeps the certificate it has' /tmp/w3.out && ! grep -q 'domain_pref --update' /tmp/plesk-calls.txt"
+{ sleep 3; cat /tmp/good.key; sleep 2; cat /tmp/good.pem; sleep 2; echo y; } | paste "--domain shop.example" > /tmp/w4.out
+t "guided: 'y' assigns it to webmail and tells how to go back" bash -c "grep -q 'domain_pref --update shop.example -webmail_certificate Cloudflare Origin shop.example' /tmp/plesk-calls.txt && grep -q \"To go back:  plesk bin domain_pref --update shop.example -webmail_certificate 'Lets Encrypt shop.example'\" /tmp/w4.out || { cat /tmp/w4.out; false; }"
+t "status then looks at what the server presents for webmail too" bash -c "$CF status | grep -q 'webmail.shop.example: the server presents'"
+t "--no-webmail asks nothing" bash -c "{ sleep 3; cat /tmp/good.key; sleep 2; cat /tmp/good.pem; } | paste '--domain shop.example --no-webmail' > /tmp/w5.out; ! grep -q 'for webmail as well' /tmp/w5.out"
+: > /tmp/plesk-calls.txt
+t "a certificate that does not name the webmail is not given to it" bash -c "cd /tmp && $CF cert install --domain shop.example --cert narrow.pem --key narrow.key --webmail > /tmp/w6.out 2>&1; grep -q 'webmail.shop.example is not named by this certificate' /tmp/w6.out && ! grep -q 'domain_pref --update' /tmp/plesk-calls.txt"
+touch /tmp/plesk-no-webmail-option
+t "a Plesk that refuses the webmail option: the site is done, and the place in the panel is named" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key --webmail > /tmp/w7.out 2>&1; grep -q 'Mail Settings' /tmp/w7.out && grep -q \"Plesk: 'Cloudflare Origin shop.example\" /tmp/w7.out"
+rm /tmp/plesk-no-webmail-option; unhost webmail.shop.example; unset CF_ORIGIN_CERT_WAIT
+# lock for single sites on Plesk: through the site's file of additional nginx directives
+export CF_ORIGIN_PLESK_VHOSTS=/tmp/vhosts CF_ORIGIN_EDGE=127.0.0.1:8443; VH=/tmp/vhosts/shop.example/conf/vhost_nginx.conf
+cp /tmp/good.pem /etc/ssl/cf-origin/shop.example/cert.pem; cp /tmp/good.key /etc/ssl/cf-origin/shop.example/key.pem; : > /tmp/plesk-calls.txt
+cp /tmp/shared-client.pem /tmp/edge-client.pem; cp /tmp/shared-client.key /tmp/edge-client.key; edge with   # the certificate Cloudflare shares, as before the zone lock
+t "Plesk: lock --site writes the line into the site's additional directives and has Plesk rebuild the site" bash -c "$CF lock --yes --site shop.example > /tmp/p1.out 2>&1; grep -q 'Plesk: the line is in the additional nginx directives of shop.example' /tmp/p1.out && grep -q 'include $INC; # cf-origin lock' $VH && grep -q 'httpdmng --reconfigure-domain shop.example' /tmp/plesk-calls.txt && grep -q 'refused (400)' /tmp/p1.out || { cat /tmp/p1.out; false; }"
+t "Plesk: the site refuses a direct visitor" bash -c 'sleep 1; [ "$(code shop.example)" = 400 ]'
+t "Plesk: it says that webmail is not reached this way" grep -q 'Webmail has a server block of its own' /tmp/p1.out
+t "Plesk: unlock takes the line out again and removes the file" bash -c "$CF unlock >/dev/null 2>&1; sleep 1; ! grep -q cf-origin $VH && test ! -e $INC && nginx -t 2>/dev/null && [ \"\$(code shop.example)\" != 400 ]"
+echo "# my own directive" > $VH; : > /tmp/plesk-calls.txt
+t "Plesk: directives of your own in that file are kept, and no rebuild is needed the second time" bash -c "$CF lock --yes --site shop.example >/dev/null 2>&1; grep -q '# my own directive' $VH && grep -q 'include $INC;' $VH && ! grep -q httpdmng /tmp/plesk-calls.txt && $CF unlock >/dev/null 2>&1 && [ \"\$(cat $VH)\" = '# my own directive' ]"
+rm -f /etc/nginx/conf.d/zz-edge.conf; cp /tmp/shop.conf /etc/nginx/conf.d/shop.conf; rm -rf /tmp/vhosts; nginx -s reload; unset CF_ORIGIN_EDGE CF_ORIGIN_PLESK_VHOSTS; sleep 1
 t "uninstall takes the ranges out through Plesk, keeps the other address" bash -c "$CF uninstall --yes > /tmp/un1.out && ! grep -q 173.245.48.0 /etc/fail2ban/jail.local && grep -q 198.51.100.9 /etc/fail2ban/jail.local"
+t "uninstall names the way back for webmail as well" grep -q "plesk bin domain_pref --update shop.example -webmail_certificate 'Lets Encrypt shop.example'" /tmp/un1.out
 t "uninstall on Plesk tells how to give each site its old certificate back" grep -q "plesk bin site --update shop.example -certificate-name 'Lets Encrypt shop.example'" /tmp/un1.out
 
 echo

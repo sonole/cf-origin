@@ -54,6 +54,10 @@ func Install(args []string) {
 			}
 			i++
 			cfg.From = args[i]
+		case "--check":
+			cfg.Check = true
+		case "--no-check":
+			cfg.Check = false
 		case "--fail2ban":
 			cfg.Fail2ban = "yes"
 		case "--no-fail2ban":
@@ -98,7 +102,7 @@ func Install(args []string) {
 				cfg.Schedule = "weekly"
 			}
 		}
-		if ask.Yes("Send mail when a refresh fails or Cloudflare changes its ranges?", cfg.Email != "") {
+		if ask.Yes("Send mail when a refresh fails, Cloudflare changes its ranges, or the daily self-check finds a failure?", cfg.Email != "") {
 			prompt := "Address: "
 			if cfg.Email != "" {
 				prompt = "Address [" + cfg.Email + "]: "

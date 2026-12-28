@@ -204,13 +204,18 @@ func Command() {
 
 	fmt.Printf("\n%s 6. Let only Cloudflare use HTTPS on this server\n", mark(lock.IsOn(), "6"))
 	if lock.IsOn() {
-		fmt.Println("       Locked: nginx demands Cloudflare's certificate (Authenticated Origin Pulls).")
+		if per := lock.PerSite(); len(per) > 0 {
+			fmt.Printf("       Locked for %s: there nginx demands Cloudflare's certificate. The other sites are open.\n", strings.Join(per, ", "))
+		} else {
+			fmt.Println("       Locked: nginx demands Cloudflare's certificate (Authenticated Origin Pulls).")
+		}
 	} else {
 		fmt.Println("       Until then anybody who knows the server's address can go around Cloudflare.")
 		fmt.Println("       Run:  cf-origin lock")
 		fmt.Println("       It checks that every site is proxied, has \"Authenticated Origin Pulls\" switched on at")
 		fmt.Println("       Cloudflare (itself with a token, or it tells you where), and takes itself off again if")
 		fmt.Println("       visitors are turned away. Take it off any time with: cf-origin unlock")
+		fmt.Println("       With sites on this server that stay off the proxy: cf-origin lock --site NAME[,NAME...]")
 	}
 
 	cfgNow := config.Load()

@@ -73,3 +73,45 @@ func PleskCurrentCert(domain string) string {
 	}
 	return ""
 }
+
+var (
+	pleskRootLine = regexp.MustCompile(`(?mi)^\s*-*WWW-Root-*:?\s+(/\S+)`)
+	serverBlock   = regexp.MustCompile(`(?m)^\s*server\s*\{`)
+	rootLine      = regexp.MustCompile(`(?m)(?:^|[;{])\s*root\s+([^;\s]+);`)
+)
+
+// Roots gives the directory each site is served from, where it can be told: Plesk's own answer, or the root
+// line of the nginx server block that names the site.
+func Roots() map[string]string {
+	out := map[string]string{}
+	if sys.Platform() == "plesk" {
+		for _, d := range Sites() {
+			info, _ := sys.Run("plesk", "bin", "site", "--info", d)
+			if m := pleskRootLine.FindStringSubmatch(info); m != nil && sys.Exists(m[1]) {
+				out[d] = m[1]
+			} else if p := "/var/www/vhosts/" + d + "/httpdocs"; sys.Exists(p) {
+				out[d] = p
+			}
+		}
+		return out
+	}
+	if !nginx.Present() {
+		return out
+	}
+	full, _ := sys.Run("nginx", "-T")
+	for _, block := range serverBlock.Split(full, -1)[1:] {
+		root := rootLine.FindStringSubmatch(block)
+		if root == nil || !sys.Exists(root[1]) {
+			continue
+		}
+		for _, m := range serverNameLine.FindAllStringSubmatch(block, -1) {
+			for _, n := range strings.Fields(m[1]) {
+				n = strings.ToLower(n)
+				if _, have := out[n]; !have && strings.Contains(n, ".") && !strings.ContainsAny(n, "*~^$\\") {
+					out[n] = root[1]
+				}
+			}
+		}
+	}
+	return out
+}

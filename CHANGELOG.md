@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+* `status --json`: the whole check as JSON, for a monitoring system.
+* A daily self-check from cron (`status --mail`) that mails when a check starts to fail, and once when all pass
+  again. On by default where cron and a mail address are set; `install --no-check` switches it off.
+* `status` now also looks beyond the installation, and only warns there:
+  DNSSEC at the registry, SPF, DKIM and DMARC of each domain, a DNS server listening without need;
+  which names of the domains resolve straight to the server (all records with a token, the usual names without);
+  and how well-known applications in the sites' directories treat forwarded headers (Laravel, WordPress, Symfony,
+  Drupal, Nextcloud, Django, Flask, FastAPI, Rails, Express, Next.js).
+* `cert install` on Plesk offers to give the webmail name the same certificate (asked; `--webmail`,
+  `--no-webmail`), tells how to go back, and a renewal through the API takes webmail along.
+* The DNSSEC check asks the parent zone's own servers when the local resolver fails on the question.
+* `lock --site NAME[,NAME...]`: the lock for some sites of a server, while the others stay open. On Plesk through the
+  site's additional nginx directives; without a panel through one line you add to the server block.
+  `--zone-cert` works on top of it.
+
 ## 0.1.0 (2026-12-28)
 
 First release. One program in Go without dependencies, for Debian and Ubuntu with nginx, with or without Plesk.

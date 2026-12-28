@@ -215,6 +215,7 @@ func Command(args []string) {
 	const usage = `usage: cf-origin cert install                                            guided: choose the sites, then paste key and certificate
        cf-origin cert install --domain NAME[,NAME...]                    guided, for these sites
        cf-origin cert install --domain NAME[,NAME...] --cert FILE --key FILE     from two files
+       --webmail / --no-webmail   on Plesk: give the webmail name of each site the same certificate, or leave it (asked otherwise)
        --force installs although a name is not behind the proxy or the certificate is not Cloudflare's`
 	if len(args) > 0 && args[0] == "renew" {
 		sys.Lock()
@@ -236,6 +237,7 @@ func Command(args []string) {
 	var domains []string
 	var certPath, keyPath string
 	force, viaAPI, validity := false, false, 5475
+	webmail := "" // "yes", "no", or asked where there is somebody to ask
 	for i := 1; i < len(args); i++ {
 		next := func() string {
 			if i+1 >= len(args) {
@@ -259,6 +261,10 @@ func Command(args []string) {
 			force = true
 		case "--api":
 			viaAPI = true
+		case "--webmail":
+			webmail = "yes"
+		case "--no-webmail":
+			webmail = "no"
 		case "--days":
 			validity, _ = strconv.Atoi(next())
 			ok := false
@@ -281,6 +287,7 @@ func Command(args []string) {
 	}
 
 	var certPEM, keyPEM []byte
+	var ttyIn *bufio.Reader // the terminal of the guided way, for a later question
 	guided := certPath == "" && !viaAPI
 	if viaAPI {
 		token := cfapi.Token()
@@ -329,6 +336,7 @@ func Command(args []string) {
 		}
 		defer tty.Close()
 		in := bufio.NewReader(tty)
+		ttyIn = in
 		if len(domains) == 0 {
 			domains = chooseSites(in, ranges, force)
 		}
@@ -395,10 +403,15 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 		}
 	}
 
+	withWebmail := webmailChoice(domains, cert, ranges, webmail, ttyIn, force)
+
 	r := &report.Report{}
 	for _, domain := range domains {
 		fmt.Printf("\n%s:\n", domain)
 		installCert(domain, cert, certPEM, keyPEM)
+		if sys.Contains(withWebmail, domain) {
+			assignWebmail(domain, pleskCertName(domain))
+		}
 		os.MkdirAll(sys.StateDir+"/certs", 0o755)
 		os.WriteFile(sys.StateDir+"/certs/"+domain, certPEM, 0o644)
 		if viaAPI {
@@ -426,6 +439,9 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 		all := true
 		for _, domain := range domains {
 			all = all && presentedIs(domain, cert)
+			if WebmailFollows(domain) {
+				all = all && presentedIs("webmail."+domain, cert)
+			}
 		}
 		if all || time.Now().After(end) {
 			break
@@ -438,6 +454,9 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 	}
 	for _, domain := range domains {
 		PresentedCheck(r, domain, cert)
+		if WebmailFollows(domain) {
+			PresentedCheck(r, "webmail."+domain, cert)
+		}
 	}
 	if r.Failed > 0 && sys.Platform() == "plesk" {
 		fmt.Println("The certificate is stored and assigned in Plesk, but the web server did not present it in time.")
@@ -464,7 +483,7 @@ func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) 
 			os.RemoveAll(tmp)
 			sys.Die("could not write to %s", tmp)
 		}
-		name := "Cloudflare Origin " + domain + " " + time.Now().Format("2006-01-02")
+		name := pleskCertName(domain)
 		before := vhosts.PleskCurrentCert(domain)
 		fail := ""
 		if list, _ := sys.Run("plesk", "bin", "certificate", "--list", "-domain", domain); !strings.Contains(list, name) {
@@ -498,7 +517,7 @@ func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) 
 		}
 		fmt.Printf("  Plesk: '%s' is assigned (before: '%s')\n", name, before)
 		fmt.Printf("  To go back:  plesk bin site --update %s -certificate-name '%s'\n", domain, shown)
-		fmt.Println("  Webmail and mail have their own certificate settings in Plesk; this did not change them.")
+		fmt.Println("  The mail server (IMAP, SMTP) has its own certificate setting in Plesk; this does not change it.")
 		return
 	}
 	dir := sys.CertDir + "/" + domain
@@ -525,4 +544,102 @@ func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) 
 	}
 	fmt.Println("  Stored. This server has no panel, so put these two lines into its server block and reload nginx:")
 	fmt.Printf("    ssl_certificate     %s/cert.pem;\n    ssl_certificate_key %s/key.pem;\n", dir, dir)
+}
+
+// pleskCertName is the name the certificate gets in the site's certificate list in Plesk.
+func pleskCertName(domain string) string {
+	return "Cloudflare Origin " + domain + " " + time.Now().Format("2006-01-02")
+}
+
+// WebmailMark records that the webmail name of a site was given the site's certificate, so a renewal takes it along.
+func WebmailMark(domain string) string { return sys.StateDir + "/cert-webmail-" + domain }
+
+// WebmailFollows: the webmail of this site was given the site's certificate by cf-origin.
+func WebmailFollows(domain string) bool {
+	_, err := os.Stat(WebmailMark(domain))
+	return err == nil
+}
+
+// PleskWebmailCert names the certificate Plesk has assigned to the webmail of a domain, "" when it cannot be told.
+func PleskWebmailCert(domain string) string {
+	out, _ := sys.Run("plesk", "bin", "domain_pref", "--info", domain)
+	for _, l := range strings.Split(out, "\n") {
+		low := strings.ToLower(l)
+		if i := strings.Index(l, ":"); i > 0 && strings.Contains(low[:i], "webmail") && strings.Contains(low[:i], "certificate") {
+			return strings.TrimSpace(l[i+1:])
+		}
+	}
+	return ""
+}
+
+// webmailChoice decides, on Plesk, for which of the sites the webmail name gets the certificate as well. It is
+// never done unasked: webmail keeps a setting of its own in Plesk, and whoever runs this may want it left alone.
+func webmailChoice(domains []string, cert *x509.Certificate, ranges []string, choice string, in *bufio.Reader, force bool) []string {
+	if sys.Platform() != "plesk" || choice == "no" {
+		return nil
+	}
+	var can, names []string
+	for _, d := range domains {
+		w := "webmail." + d
+		if strings.HasPrefix(d, "webmail.") {
+			continue
+		}
+		if addrs, _ := net.LookupHost(w); len(addrs) == 0 {
+			continue // no webmail name in the DNS
+		}
+		if cert.VerifyHostname(w) != nil {
+			fmt.Printf("  %s is not named by this certificate: webmail keeps the certificate it has\n", w)
+			continue
+		}
+		if proxied, _ := vhosts.IsProxied(w, ranges); !proxied && !force {
+			fmt.Printf("  %s is not behind Cloudflare's proxy: browsers reach it directly and would not trust this certificate, so webmail keeps the one it has\n", w)
+			continue
+		}
+		can, names = append(can, d), append(names, w)
+	}
+	if len(can) == 0 {
+		return nil
+	}
+	if choice == "yes" {
+		return can
+	}
+	if in == nil {
+		tty, err := os.Open("/dev/tty")
+		if err != nil || !sys.IsTerminal(os.Stdout) {
+			fmt.Printf("  webmail (%s) keeps the certificate it has. To give it this one as well, add --webmail\n", strings.Join(names, ", "))
+			return nil
+		}
+		defer tty.Close()
+		in = bufio.NewReader(tty)
+	}
+	fmt.Printf("\nWebmail: %s is behind the proxy too, and this certificate covers it.\n", strings.Join(names, ", "))
+	if (sys.Asker{In: in}).Yes("Use this certificate for webmail as well?", false) {
+		return can
+	}
+	fmt.Println("  webmail keeps the certificate it has")
+	return nil
+}
+
+// assignWebmail gives the webmail of a Plesk domain the certificate of that name, which the domain already holds.
+func assignWebmail(domain, name string) bool {
+	before := PleskWebmailCert(domain)
+	if out, ok := sys.Run("plesk", "bin", "domain_pref", "--update", domain, "-webmail_certificate", name); !ok {
+		fmt.Printf("  Plesk did not assign the certificate to webmail (%s).\n  By hand: Domains > %s > Mail > Mail Settings > \"SSL/TLS certificate for webmail\" > '%s'\n", strings.TrimSpace(out), domain, name)
+		return false
+	}
+	if before != name && before != "" {
+		sys.WriteFile(sys.StateDir+"/cert-webmail-before-"+domain, before+"\n", 0o644)
+	}
+	sys.WriteFile(WebmailMark(domain), name+"\n", 0o644)
+	shown := before
+	if shown == "" || shown == name {
+		shown = strings.Join(sys.ReadLines(sys.StateDir+"/cert-webmail-before-"+domain), "")
+	}
+	if shown == "" {
+		shown = "NAME OF THE OLD ONE"
+	}
+	fmt.Printf("  Plesk: webmail.%s uses it as well\n", domain)
+	fmt.Printf("  To go back:  plesk bin domain_pref --update %s -webmail_certificate '%s'\n", domain, shown)
+	sys.Logf("origin certificate assigned to webmail.%s", domain)
+	return true
 }

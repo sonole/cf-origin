@@ -125,6 +125,9 @@ func Renew(cfg config.Config, force bool) (done []string, problems []string) {
 			}
 			fmt.Printf("%s: renewing (the old certificate had %d days left)\n", d2, left)
 			installCert(d2, fresh, certPEM, keyPEM)
+			if WebmailFollows(d2) && fresh.VerifyHostname("webmail."+d2) == nil {
+				assignWebmail(d2, pleskCertName(d2))
+			}
 			os.WriteFile(sys.StateDir+"/certs/"+d2, certPEM, 0o644)
 			handled[d2] = true
 			done = append(done, fmt.Sprintf("%s: new origin certificate, valid until %s", d2, fresh.NotAfter.Format("2006-01-02")))

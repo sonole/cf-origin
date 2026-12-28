@@ -48,7 +48,7 @@ repeats the check every time you ask.
 | ✅ | A self-check of the whole setup, line by line | `cf-origin status` | no |
 | 📜 | A Cloudflare origin certificate installed for "Full (strict)" | `cf-origin cert install` | no |
 | 🚫 | Addresses banned by fail2ban are refused by nginx | `cf-origin bans on` | no |
-| 🔒 | The server answers over HTTPS only to Cloudflare | `cf-origin lock` | no |
+| 🔒 | The server, or single sites of it, answer over HTTPS only to Cloudflare | `cf-origin lock` | no |
 | ⚙️ | Cloudflare settings checked against good practice, and set for you | `cf-origin cloudflare check` / `apply` | check: no, apply: yes |
 | 📜 | Origin certificates issued and renewed without pasting | `cf-origin cert install --api` | yes |
 | 🚫 | Banned addresses blocked at Cloudflare, before they reach the server | `cf-origin bans cloudflare on` | yes |
@@ -152,6 +152,31 @@ of the server that has SPF and DKIM. `cf-origin test-mail` sends a test and repo
   short or holds anything that is not an address range changes nothing. If nginx refuses the new file, the previous one
   is put back.
 
+## The self-check
+
+`cf-origin status` checks cf-origin's own work first: the ranges, nginx, a request with a forged header, what the logs
+show, fail2ban, cron, mail, certificates, the lock and the bans. A failure there makes the result `FAILED` and the exit
+status 1.
+
+It then looks at three things around the installation. These only ever warn:
+
+| | What it looks at |
+|---|---|
+| **DNS and mail records** | For each domain: is DNSSEC complete (DS record at the registry), are SPF, DKIM and DMARC in place and sensible, and does a DNS server listen on the server although the nameservers are elsewhere. |
+| **What gives the address away** | Which names of the domains resolve straight to the server instead of to Cloudflare. With a token it reads every record of the zone; without one it tries the usual names (`mail`, `ftp`, `direct`, ...). A mail name is explained, anything else is a warning. |
+| **Applications and the proxy** | Recognises Laravel, WordPress, Symfony, Drupal, Nextcloud, Django, Flask, FastAPI, Rails, Express and Next.js in the sites' directories and warns when one believes forwarded headers from anybody (Laravel's `trustProxies('*')`, Express's `trust proxy: true`, ...). Then a visitor can name any address as his own. |
+
+Three ways to use it:
+
+```sh
+cf-origin status            # on the screen
+cf-origin status --json     # for a monitoring system; exit status 1 when a check failed
+cf-origin status --mail     # what cron runs every day: silent, mails when a check starts to fail
+```
+
+The daily run is set up by the installer where cron and a mail address are set. It mails once when something starts
+to fail, not every day, and once more when everything passes again.
+
 ## Origin certificate
 
 For SSL mode "Full (strict)", the server needs a certificate Cloudflare trusts. A Cloudflare origin certificate is free,
@@ -172,6 +197,12 @@ With the two parts already in files:
 ```sh
 cf-origin cert install --domain example.com --cert origin.pem --key origin.key
 ```
+
+**Webmail on Plesk.** Plesk keeps a certificate setting of its own for `webmail.example.com`. When that name is
+behind the proxy too and the certificate covers it (`*.example.com` does), `cert install` asks whether webmail should
+get the same certificate. The answer is yours: nothing is changed without a `y`. Without a terminal, say it with
+`--webmail` or `--no-webmail`. A renewal through the API takes webmail along. The mail server itself (IMAP, SMTP) is
+never touched: it cannot stand behind the proxy and needs a publicly trusted certificate.
 
 What it checks: the certificate comes from Cloudflare's origin CA, the key belongs to it, it covers the name and has
 not expired, and the name is behind the proxy. It **refuses a site that is not proxied**, because a browser does not
@@ -261,7 +292,25 @@ showing the new one, it stays that way and the command says so. The certificate 
 run replaces it when under 30 days are left and mails. `cf-origin lock --renew` does it now. `cf-origin unlock` removes
 the lock and the certificate at Cloudflare.
 
-Limits: the lock is for the whole nginx, so every site must be proxied. Plain HTTP on port 80 still answers directly;
+**Some sites only.** A server often carries sites that are behind Cloudflare next to sites that are not. The lock
+for the whole server would shut the second kind off, so it refuses. Lock the first kind alone:
+
+```sh
+cf-origin lock --site example.com,shop.example.com
+```
+
+The checks and the proof are the same, for the named sites; the others answer everybody as before. The lock then
+lives in one small file that only the server blocks of those sites read:
+
+* **Plesk:** cf-origin puts the one `include` line into the site's "Additional nginx directives" itself, and takes
+  it out again on `unlock`. What you wrote there stays. Webmail has a server block of its own that this does not reach.
+* **Without a panel:** cf-origin does not edit your nginx files. It prints the one line to put into the site's
+  server block and creates the file empty, so the line is harmless until you run the command again.
+
+To change the set, run the command again with all the sites that should be locked. `--zone-cert` works on top of it
+in the same way.
+
+Limits: Plain HTTP on port 80 still answers directly;
 with "Always Use HTTPS" on, Cloudflare never uses it. Other services (mail, SSH, a panel on its own port) are not
 covered: the lock is about the websites.
 
@@ -301,9 +350,9 @@ visitors with error 526. With a token, `status` also checks the token and the SS
 | `cf-origin install [--yes] [--cron\|--no-cron] [--daily\|--weekly] [--email A\|--no-email] [--from A] [--fail2ban\|--no-fail2ban]` | Sets up or changes the settings, then refreshes and checks. |
 | `cf-origin status` | Checks the installation. Exit status 0 only when no check failed, so it fits a monitoring job. |
 | `cf-origin refresh [--quiet]` | Fetches and checks the ranges, updates nginx and fail2ban, renews what is due. What cron runs. |
-| `cf-origin cert install [--domain NAME] [--cert FILE --key FILE] [--api] [--force]` | Installs a Cloudflare origin certificate. |
+| `cf-origin cert install [--domain NAME] [--cert FILE --key FILE] [--api] [--webmail\|--no-webmail] [--force]` | Installs a Cloudflare origin certificate. |
 | `cf-origin bans on` / `off` / `list` | nginx refuses the addresses fail2ban has banned. |
-| `cf-origin lock [--zone-cert]` / `unlock` | The server answers over HTTPS only to Cloudflare. |
+| `cf-origin lock [--site NAME[,NAME...]] [--zone-cert]` / `unlock` | The server, or the named sites, answer over HTTPS only to Cloudflare. |
 | `cf-origin cloudflare connect` / `check` / `apply` / `disconnect` | The optional API side. |
 | `cf-origin test-mail` | Sends a test mail and reports what the receiving side answered. |
 | `cf-origin upgrade [--check] [FILE\|URL] [--force]` | Looks for a newer release and installs it. |

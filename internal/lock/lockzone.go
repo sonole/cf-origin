@@ -50,7 +50,7 @@ func saveZoneState(s map[string]zoneCert) {
 
 // ZoneCertOn: nginx trusts only this server's own CA.
 func ZoneCertOn() bool {
-	b, _ := os.ReadFile(ConfFile)
+	b, _ := os.ReadFile(activeFile())
 	return strings.Contains(string(b), "ssl_client_certificate "+zoneCA+";")
 }
 
@@ -153,6 +153,9 @@ func uploadZoneCert(token string, z *cfapi.Zone, ca *x509.Certificate, caKey *rs
 }
 
 func writeLockFile(caFile string) error {
+	if len(PerSite()) > 0 {
+		return writeSiteLock(caFile)
+	}
 	old, had := os.ReadFile(ConfFile)
 	if err := sys.WriteFile(ConfFile, lockTextFor(caFile), 0o644); err != nil {
 		return err
@@ -198,11 +201,14 @@ func cmdLockZone() {
 		sys.Die("the sites do not answer through Cloudflare even now (%s). Nothing is changed", bad)
 	}
 	zones, _, missing, err := cfapi.ServerZones(token)
+	if len(PerSite()) > 0 {
+		zones, missing, err = zonesOf(token, names)
+	}
 	if err != nil {
 		sys.Die("%v", err)
 	}
 	if len(missing) > 0 {
-		sys.Die("the token sees no zone for %s; every site of this server must be covered, since the lock is for the whole nginx", strings.Join(missing, ", "))
+		sys.Die("the token sees no zone for %s; every locked site must be covered", strings.Join(missing, ", "))
 	}
 	ca, caKey, err := ensureZoneCA()
 	if err != nil {
