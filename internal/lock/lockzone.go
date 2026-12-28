@@ -17,7 +17,7 @@ import (
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/mail"
-	"github.com/sonole/cf-origin/internal/nginx"
+	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
 )
@@ -160,13 +160,13 @@ func writeLockFile(caFile string) error {
 	if err := sys.WriteFile(ConfFile, lockTextFor(caFile), 0o644); err != nil {
 		return err
 	}
-	if out, ok := sys.Run("nginx", "-t"); !ok {
+	if out, ok := web.Test(); !ok {
 		if had == nil {
 			sys.WriteFile(ConfFile, string(old), 0o644)
 		}
-		return fmt.Errorf("nginx does not accept the lock file, the one before is back: %s", out)
+		return fmt.Errorf(w("nginx does not accept the lock file, the one before is back: %s"), out)
 	}
-	nginx.Reload()
+	web.Reload()
 	return nil
 }
 
@@ -226,7 +226,7 @@ func cmdLockZone() {
 	if err := writeLockFile(lockBundle); err != nil {
 		sys.Die("%v", err)
 	}
-	fmt.Println("  ok    for the change-over nginx accepts both: Cloudflare's shared certificate and the zone's own")
+	fmt.Println(w("  ok    for the change-over nginx accepts both: Cloudflare's shared certificate and the zone's own"))
 
 	state := readZoneState()
 	for _, z := range zones {
@@ -245,7 +245,7 @@ func cmdLockZone() {
 			saveZoneState(state)
 		}
 		if err != nil {
-			sys.Die("%v. nginx still accepts Cloudflare's shared certificate, so the sites work and stay locked as before", err)
+			sys.Die(w("%v. nginx still accepts Cloudflare's shared certificate, so the sites work and stay locked as before"), err)
 		}
 		fmt.Printf("  ok    %s: in use at Cloudflare (valid until %s)\n", z.Name, zc.Expires)
 		sys.Logf("lock: zone certificate %s uploaded for %s (until %s)", zc.CertID, z.Name, zc.Expires)
@@ -276,7 +276,7 @@ func cmdLockZone() {
 		}
 		if i >= tries {
 			sys.Logf("lock: zone certificate not in use at Cloudflare after %d tries (%s); both are accepted", tries, bad)
-			sys.Die("Cloudflare is still showing its shared certificate (%s). nginx accepts both again, so the sites work and are locked as before. "+
+			sys.Die(w("Cloudflare is still showing its shared certificate (%s). nginx accepts both again, so the sites work and are locked as before. ")+
 				"Try again later with the same command; the uploaded certificate is kept", bad)
 		}
 	}
@@ -382,7 +382,7 @@ func zoneLockStatus(r *report.Report) {
 	if ca, err := cert.Read(zoneCA); err != nil {
 		r.Bad("this server's own CA for the lock is missing (%s)", zoneCA)
 	} else {
-		r.Ok("nginx trusts only this server's own CA (valid for %d more days)", int(time.Until(ca.NotAfter).Hours()/24))
+		r.Ok(w("nginx trusts only this server's own CA (valid for %d more days)"), int(time.Until(ca.NotAfter).Hours()/24))
 	}
 	token := cfapi.Token()
 	for id, zc := range readZoneState() {

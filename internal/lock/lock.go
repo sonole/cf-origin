@@ -20,7 +20,7 @@ import (
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/mail"
-	"github.com/sonole/cf-origin/internal/nginx"
+	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
@@ -142,10 +142,10 @@ func removeLock() error {
 		removeSiteLock()
 	}
 	os.Remove(ConfFile)
-	if _, ok := sys.Run("nginx", "-t"); !ok {
-		return fmt.Errorf("the lock file is removed, but nginx -t fails now: look at it")
+	if _, ok := web.Test(); !ok {
+		return fmt.Errorf(w("the lock file is removed, but nginx -t fails now: look at it"))
 	}
-	nginx.Reload()
+	web.Reload()
 	// nginx takes a reload up a moment later: wait until a direct request is no longer turned away.
 	if len(names) > 0 {
 		for i := 0; i < 10; i++ {
@@ -195,8 +195,8 @@ func Command(args []string) {
 		if len(sites) > 0 {
 			sys.Die("--zone-cert builds on the lock that is on: first cf-origin lock --site ..., then cf-origin lock --zone-cert")
 		}
-		if !nginx.Present() {
-			sys.Die("no nginx on this server")
+		if !web.Present() {
+			sys.Die(w("no nginx on this server"))
 		}
 		sys.Lock()
 		cmdLockZone()
@@ -205,8 +205,8 @@ func Command(args []string) {
 	if ZoneCertOn() {
 		sys.Die("this server is locked with a certificate of its own already, which is the stricter lock. To go back to the plain one: cf-origin unlock, then cf-origin lock")
 	}
-	if !nginx.Present() {
-		sys.Die("no nginx on this server: cf-origin lock works through nginx")
+	if !web.Present() {
+		sys.Die(w("no nginx on this server: cf-origin lock works through nginx"))
 	}
 	sys.Lock()
 	ranges := sys.ReadLines(sys.StateDir + "/ranges")
@@ -237,9 +237,9 @@ func Command(args []string) {
 	}
 
 	if perSite {
-		fmt.Printf("Lock: after this, nginx answers over HTTPS only to Cloudflare for %s. The other sites of the server stay as they are.\n\n", strings.Join(sites, ", "))
+		fmt.Printf(w("Lock: after this, nginx answers over HTTPS only to Cloudflare for %s. The other sites of the server stay as they are.\n\n"), strings.Join(sites, ", "))
 	} else {
-		fmt.Println("Lock: after this, nginx on this server answers over HTTPS only to Cloudflare.")
+		fmt.Println(w("Lock: after this, nginx on this server answers over HTTPS only to Cloudflare."))
 		fmt.Println()
 	}
 
@@ -270,7 +270,7 @@ func Command(args []string) {
 	current, _ := os.ReadFile(ConfFile)
 	currentInc, _ := os.ReadFile(SiteInc)
 	if full, _ := sys.Run("nginx", "-T"); strings.Contains(strings.ReplaceAll(strings.ReplaceAll(full, string(current), ""), string(currentInc), ""), "ssl_client_certificate") {
-		sys.Die("nginx already uses client certificates somewhere (ssl_client_certificate in its configuration); cf-origin will not put its own next to it")
+		sys.Die(w("nginx already uses client certificates somewhere (ssl_client_certificate in its configuration); cf-origin will not put its own next to it"))
 	}
 
 	// 2. The sites must work through Cloudflare now, or the test afterwards would mean nothing.
@@ -348,17 +348,17 @@ func Command(args []string) {
 			sys.Die("%v", err)
 		}
 		sys.WriteFile(sitesState, strings.Join(names, "\n")+"\n", 0o644)
-		fmt.Printf("  ok    %s written, nginx tested and reloaded\n", SiteInc)
+		fmt.Printf(w("  ok    %s written, nginx tested and reloaded\n"), SiteInc)
 	} else {
 		if err := sys.WriteFile(ConfFile, lockText(), 0o644); err != nil {
 			sys.Die("could not write %s", ConfFile)
 		}
-		if out, ok := sys.Run("nginx", "-t"); !ok {
+		if out, ok := web.Test(); !ok {
 			os.Remove(ConfFile)
-			sys.Die("nginx does not accept the lock file, it is removed again and nothing is changed: %s", out)
+			sys.Die(w("nginx does not accept the lock file, it is removed again and nothing is changed: %s"), out)
 		}
-		nginx.Reload()
-		fmt.Printf("  ok    %s written, nginx tested and reloaded\n", ConfFile)
+		web.Reload()
+		fmt.Printf(w("  ok    %s written, nginx tested and reloaded\n"), ConfFile)
 	}
 
 	// 5. The proof, both ways. If visitors are shut out, the lock comes off again at once.
@@ -438,7 +438,7 @@ func Unlock() {
 	}
 	os.Remove(sys.StateDir + "/locked")
 	sys.Logf("lock: off")
-	fmt.Println("The lock is off: nginx answers every HTTPS client again.")
+	fmt.Println(w("The lock is off: nginx answers every HTTPS client again."))
 	fmt.Println("\"Authenticated Origin Pulls\" at Cloudflare was not touched; it does no harm switched on.")
 }
 
@@ -462,12 +462,12 @@ func Status(r *report.Report) {
 		if len(not) > 0 || !strings.Contains(full, "ssl_verify_client on") {
 			r.Bad("the lock is meant for %s, but the server block of %s does not read %s", strings.Join(per, ", "), strings.Join(not, ", "), SiteInc)
 		} else {
-			r.Ok("nginx demands Cloudflare's certificate for %s only (%s); the other sites are open", strings.Join(per, ", "), SiteInc)
+			r.Ok(w("nginx demands Cloudflare's certificate for %s only (%s); the other sites are open"), strings.Join(per, ", "), SiteInc)
 		}
 	case strings.Contains(full, "ssl_verify_client on") && (strings.Contains(full, pullCA) || strings.Contains(full, zoneCA) || strings.Contains(full, lockBundle)):
-		r.Ok("nginx demands Cloudflare's certificate (%s)", ConfFile)
+		r.Ok(w("nginx demands Cloudflare's certificate (%s)"), ConfFile)
 	default:
-		r.Bad("%s exists but nginx does not read it", ConfFile)
+		r.Bad(w("%s exists but nginx does not read it"), ConfFile)
 	}
 	if zoneMode {
 		zoneLockStatus(r)
@@ -527,12 +527,12 @@ func RefreshPullCA(cfg config.Config) {
 	}
 	sys.WriteFile(pullCA+".old", string(old), 0o644)
 	sys.WriteFile(pullCA, string(fresh), 0o644)
-	if _, ok := sys.Run("nginx", "-t"); !ok {
+	if _, ok := web.Test(); !ok {
 		sys.WriteFile(pullCA, string(old), 0o644)
-		sys.Logf("lock: nginx refused the new origin-pull CA, the old one stays")
+		sys.Logf(w("lock: nginx refused the new origin-pull CA, the old one stays"))
 		return
 	}
-	nginx.Reload()
+	web.Reload()
 	sys.Note("lock: Cloudflare published a new origin-pull CA (valid until %s); it is in place", ca.NotAfter.Format("2006-01-02"))
 	mail.Notify(cfg, "Cloudflare's origin-pull CA changed", "Cloudflare published a new CA for Authenticated Origin Pulls. cf-origin put it in place and reloaded nginx.\n"+
 		"The one before is kept as "+pullCA+".old.\n\nCheck with: cf-origin status")

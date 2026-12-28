@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/sonole/cf-origin/internal/cfapi"
-	"github.com/sonole/cf-origin/internal/nginx"
+	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/sys"
 )
 
@@ -169,14 +169,14 @@ func prepareSites(sites []string) {
 		}
 		if !plesk {
 			sys.Die("%s was locked before and is not among the sites named now, but its server block still reads the lock's file. "+
-				"Take the line \"%s\" out of it and reload nginx, or name it too", was, includeLine())
+				w("Take the line \"%s\" out of it and reload nginx, or name it too"), was, includeLine())
 		}
 		pleskInclude(was, false)
 	}
 	var todo []string
 	for _, s := range sites {
 		if len(httpsBlocks(full, s)) == 0 {
-			sys.Die("nginx has no server block that serves %s over HTTPS, so there is nothing to lock for it", s)
+			sys.Die(w("nginx has no server block that serves %s over HTTPS, so there is nothing to lock for it"), s)
 		}
 		if !included(full, s) {
 			todo = append(todo, s)
@@ -186,9 +186,9 @@ func prepareSites(sites []string) {
 		return
 	}
 	if !plesk {
-		sys.Die("the lock for single sites works through one line in the site's own server block, and cf-origin does not edit your nginx files.\n"+
+		sys.Die(w("the lock for single sites works through one line in the site's own server block, and cf-origin does not edit your nginx files.\n")+
 			"Put this line into the server block that serves HTTPS (listen 443 ssl) for: %s\n\n    %s\n\n"+
-			"Then: nginx -t && nginx -s reload, and run the same command again. The file exists and is empty for now, so the line changes nothing yet",
+			w("Then: nginx -t && nginx -s reload, and run the same command again. The file exists and is empty for now, so the line changes nothing yet"),
 			strings.Join(todo, ", "), includeLine())
 	}
 	for _, s := range todo {
@@ -199,11 +199,11 @@ func prepareSites(sites []string) {
 			sys.Die("could not write %s: %v", pleskVhostFile(s), err)
 		}
 	}
-	if out, ok := sys.Run("nginx", "-t"); !ok {
+	if out, ok := web.Test(); !ok {
 		for _, s := range todo {
 			pleskInclude(s, false)
 		}
-		sys.Die("nginx does not accept the line in the sites' additional directives; it is taken out again. %s", out)
+		sys.Die(w("nginx does not accept the line in the sites' additional directives; it is taken out again. %s"), out)
 	}
 	// Plesk reads a site's file of additional directives only if it was there when it last wrote the site's configuration.
 	full, _ = sys.Run("nginx", "-T")
@@ -217,10 +217,10 @@ func prepareSites(sites []string) {
 				pleskInclude(s2, false)
 			}
 			sys.Die("Plesk does not read %s for %s even after rebuilding the site's configuration, so the line is taken out again and nothing is locked. "+
-				"Is nginx switched on for the site (Hosting & DNS > Apache & nginx Settings)?", pleskVhostFile(s), s)
+				w("Is nginx switched on for the site (Hosting & DNS > Apache & nginx Settings)?"), pleskVhostFile(s), s)
 		}
 	}
-	fmt.Printf("  ok    Plesk: the line is in the additional nginx directives of %s\n", strings.Join(todo, ", "))
+	fmt.Printf(w("  ok    Plesk: the line is in the additional nginx directives of %s\n"), strings.Join(todo, ", "))
 }
 
 // writeSiteLock puts the per-site lock in force with the given CA file, or puts back what was there.
@@ -230,16 +230,16 @@ func writeSiteLock(caFile string) error {
 	if sys.WriteFile(SitesConf, sitesMapText(), 0o644) != nil || sys.WriteFile(SiteInc, siteIncText(caFile), 0o644) != nil {
 		return fmt.Errorf("could not write %s and %s", SitesConf, SiteInc)
 	}
-	if out, ok := sys.Run("nginx", "-t"); !ok {
+	if out, ok := web.Test(); !ok {
 		sys.WriteFile(SiteInc, string(oldInc), 0o644)
 		if hadMap == nil {
 			sys.WriteFile(SitesConf, string(oldMap), 0o644)
 		} else {
 			os.Remove(SitesConf)
 		}
-		return fmt.Errorf("nginx does not accept the lock, what was there before is back: %s", out)
+		return fmt.Errorf(w("nginx does not accept the lock, what was there before is back: %s"), out)
 	}
-	nginx.Reload()
+	web.Reload()
 	return nil
 }
 
