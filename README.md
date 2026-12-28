@@ -56,6 +56,22 @@ repeats the check every time you ask.
 
 Every change is tested before it takes effect, and undone if the test fails. Every feature has an off switch.
 
+## Requirements
+
+| | Needed? | Notes |
+|---|---|---|
+| Linux, Debian or Ubuntu, amd64 or arm64 | **required** | tested on Ubuntu 22.04, 24.04 and Debian 12 |
+| root access | **required** | it writes nginx and fail2ban settings |
+| nginx in front of the sites | **required** | with or without Apache behind it; Apache without nginx is not supported yet |
+| A Cloudflare account with the domain on it | **required** | the free plan is enough for everything here |
+| Plesk | optional | not needed. Where there is one, cf-origin works through Plesk's own commands and lists |
+| fail2ban | optional | without it, the fail2ban parts and `bans` are skipped |
+| cron | optional | without it, run `cf-origin refresh` yourself |
+| a working `sendmail` (postfix, exim, msmtp) | optional | only for the notification mails |
+| A Cloudflare API token | optional | only for the features marked "token needed" above |
+
+Nothing else has to be installed: no curl (except for the one-line installer), no Python, no OpenSSL.
+
 ## Quick start
 
 On the server, as root:
@@ -349,7 +365,30 @@ tests/run.sh debian:12
 make dist                  # dist/cf-origin-linux-amd64 and -arm64 with checksums
 ```
 
-Go, standard library only. A release is a tag `vX.Y.Z` that matches the `VERSION` file;
+Go, standard library only. The layout:
+
+```
+cmd/cf-origin/     the command line: reads the command and hands over
+internal/
+  sys/             paths, running commands, files, log, terminal
+  config/          the settings file
+  cfranges/        Cloudflare's address ranges: fetch and check
+  nginx/           the real-ip file
+  fail2ban/        trusted ranges (Plesk or plain), reading the bans
+  vhosts/          the sites of the server, and whether they are proxied
+  cfapi/           the part of Cloudflare's API that is used, and the token
+  cert/            origin certificates
+  lock/            Authenticated Origin Pulls, shared and zone-level
+  bans/            fail2ban's bans in nginx and at Cloudflare
+  practices/       the `cloudflare` command: connect, check, apply
+  refresh/         what cron runs
+  status/  guide/  the self-check and the step-by-step guide
+  setup/           install, plan, upgrade, uninstall
+  mail/  cron/  report/  release/    small helpers
+tests/             the container tests, with stand-ins for Cloudflare and Plesk
+```
+
+A release is a tag `vX.Y.Z` that matches the `VERSION` file;
 `.github/workflows/release.yml` tests, builds and publishes it.
 
 ## License

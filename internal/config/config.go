@@ -1,0 +1,88 @@
+package config
+
+import (
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/sonole/cf-origin/internal/fail2ban"
+	"github.com/sonole/cf-origin/internal/sys"
+)
+
+type Config struct {
+	Cron       bool
+	Schedule   string // daily | weekly
+	Fail2ban   string // auto | yes | no
+	Email      string
+	From       string // sender of the mail; empty: root@ this host
+	Bans       bool   // nginx denies the addresses fail2ban has banned
+	BansCF     bool   // and Cloudflare blocks them too, through the API
+	UpgradeURL string // empty: the releases on GitHub; else a URL of the program, {arch} is replaced
+}
+
+func defaultConfig() Config {
+	return Config{Cron: true, Schedule: "daily", Fail2ban: "auto"}
+}
+
+func parseConfig(text string) Config {
+	c := defaultConfig()
+	for _, line := range strings.Split(text, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if !ok || strings.HasPrefix(k, "#") {
+			continue
+		}
+		v = strings.Trim(v, `"'`)
+		switch k {
+		case "CRON":
+			c.Cron = v == "yes"
+		case "CRON_SCHEDULE":
+			if v == "weekly" || v == "daily" {
+				c.Schedule = v
+			}
+		case "FAIL2BAN":
+			if v == "yes" || v == "no" || v == "auto" {
+				c.Fail2ban = v
+			}
+		case "NOTIFY_EMAIL":
+			c.Email = v
+		case "NOTIFY_FROM":
+			c.From = v
+		case "BLOCK_BANNED":
+			c.Bans = v == "yes"
+		case "BLOCK_AT_CLOUDFLARE":
+			c.BansCF = v == "yes"
+		case "UPGRADE_URL":
+			if v != "" {
+				c.UpgradeURL = v
+			}
+		}
+	}
+	return c
+}
+
+func (c Config) text() string {
+	yn := map[bool]string{true: "yes", false: "no"}
+	return fmt.Sprintf("# cf-origin settings. Change them with `cf-origin install`, or edit and run `cf-origin install --yes`.\n"+
+		"CONFIG_VERSION=1\nCRON=%s\nCRON_SCHEDULE=%s\nFAIL2BAN=%s\nNOTIFY_EMAIL=%s\nNOTIFY_FROM=%s\nBLOCK_BANNED=%s\nBLOCK_AT_CLOUDFLARE=%s\nUPGRADE_URL=%s\n",
+		yn[c.Cron], c.Schedule, c.Fail2ban, c.Email, c.From, yn[c.Bans], yn[c.BansCF], c.UpgradeURL)
+}
+
+func Load() Config {
+	b, err := os.ReadFile(sys.EtcDir + "/config")
+	if err != nil {
+		return defaultConfig()
+	}
+	return parseConfig(string(b))
+}
+
+func Save(c Config) error { return sys.WriteFile(sys.EtcDir+"/config", c.text(), 0o644) }
+
+func (c Config) UseFail2ban() bool {
+	switch c.Fail2ban {
+	case "yes":
+		return true
+	case "no":
+		return false
+	}
+	return fail2ban.Running()
+}
