@@ -1,12 +1,22 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-28)
 
-First version, in Go, one program without dependencies: `install` (interactive or with options), `refresh`, `status`,
-`cert install`, `test-mail`, `upgrade` (checksum-checked), `uninstall`. nginx real-ip file, fail2ban trusted ranges
-(Plesk and plain), cron, logrotate, mail on failure and change. `guide` walks through the whole way. `bans on` / `off`: nginx turns away the
-addresses fail2ban has banned, followed every minute. With a token, `bans cloudflare on` blocks them at Cloudflare too (IP Access Rules), and `lock --zone-cert` locks with a client certificate that belongs to the zone alone, renewed by the cron run. `lock` / `unlock`: nginx answers over
-HTTPS only to Cloudflare (Authenticated Origin Pulls), with a self-test that takes the lock off if visitors are turned away.
+First release. One program in Go without dependencies, for Debian and Ubuntu with nginx, with or without Plesk.
 
-Optional, with a Cloudflare API token: `cloudflare connect | check | apply | disconnect` (recommended zone settings,
-read and set), `cert install --api` and `cert renew` (origin certificates issued and renewed without pasting).
+Without a Cloudflare token:
+
+* `install`, `plan`, `refresh`, `status`, `guide`, `upgrade`, `uninstall`, `test-mail`.
+* Visitor addresses in nginx (real-ip file), Cloudflare's ranges trusted in fail2ban (Plesk and plain), refreshed by
+  cron, with logrotate and mail on failure and change.
+* `cert install`: a Cloudflare origin certificate, pasted or from files.
+* `bans on` / `off`: nginx refuses the addresses fail2ban has banned, followed every minute.
+* `lock` / `unlock`: nginx answers over HTTPS only to Cloudflare (Authenticated Origin Pulls), with a self-test that
+  takes the lock off if visitors are turned away.
+
+Optional, with a token:
+
+* `cloudflare connect | check | apply | disconnect`: recommended zone settings, read and set.
+* `cert install --api` and `cert renew`: origin certificates issued and renewed without pasting.
+* `bans cloudflare on` / `off`: the banned addresses are blocked at Cloudflare too (IP Access Rules).
+* `lock --zone-cert`: the lock with a client certificate that belongs to the zone alone, renewed by the cron run.
