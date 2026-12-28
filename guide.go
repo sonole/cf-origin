@@ -85,16 +85,37 @@ func cmdGuide() {
 
 	// The SSL mode cannot be seen from the server, so this step is never called done: with the proxy on it is
 	// a thing to confirm.
-	m2 := "[check]"
-	if len(off) > 0 {
+	m2, mode := "[check]", ""
+	if token := apiToken(); token != "" && len(sites) > 0 {
+		// Connected: ask Cloudflare. Every zone must be strict for the step to be done.
+		all := true
+		if zones, _, _, err := serverZones(token); err == nil && len(zones) > 0 {
+			for _, z := range zones {
+				now, good, err := readPractice(token, z, practices[0])
+				if err != nil {
+					all, mode = false, ""
+					break
+				}
+				all = all && good
+				mode += fmt.Sprintf("       %-30s SSL mode: %s\n", z.Name, now)
+			}
+			if mode != "" {
+				m2 = mark(all, "2")
+			}
+		}
+	} else if len(off) > 0 {
 		m2 = mark(false, "2")
 	}
 	fmt.Printf("\n%s 2. In Cloudflare, set the SSL mode to \"Full (strict)\"\n", m2)
 	fmt.Println("       https://dash.cloudflare.com > the domain > SSL/TLS > Overview > Configure > Full (strict).")
 	fmt.Println("       It has no effect while the records are \"DNS only\", and it works with the certificate the")
 	fmt.Println("       server has now. With \"Flexible\" Cloudflare would talk to the server without encryption.")
-	if len(off) > 0 {
-		fmt.Println("       This cannot be seen from the server: confirm it in Cloudflare yourself before step 3.")
+	if mode != "" {
+		fmt.Print(mode)
+		fmt.Println("       Read through the API. To set it from here: cf-origin cloudflare apply")
+	} else if len(off) > 0 {
+		fmt.Println("       This cannot be seen from the server: confirm it in Cloudflare yourself before step 3,")
+		fmt.Println("       or let cf-origin read it: cf-origin cloudflare connect")
 	} else {
 		fmt.Println("       This cannot be seen from the server. The sites are proxied, so look once in Cloudflare that")
 		fmt.Println("       the mode is \"Full (strict)\" and not \"Full\": both work, only the strict one checks the certificate.")
@@ -156,6 +177,10 @@ func cmdGuide() {
 		fmt.Println(l)
 	}
 	if !allOrigin {
+		if connected() {
+			fmt.Println("       Run:  cf-origin cert install --api   (Cloudflare issues it, nothing to paste, renewed by cron)")
+			fmt.Println("       or, by hand:")
+		}
 		fmt.Println("       Run:  cf-origin cert install        (on a terminal; over ssh use `ssh -t`)")
 		fmt.Println("       It lists the sites and asks which get the certificate, tells where to create it in")
 		fmt.Println("       Cloudflare (SSL/TLS > Origin Server > Create Certificate), and then waits twice:")
@@ -165,15 +190,32 @@ func cmdGuide() {
 		fmt.Println("       Only for sites of step 3 that are proxied: browsers do not trust an origin certificate.")
 	}
 
-	fmt.Printf("\n%s 6. Optional: let only Cloudflare reach the web ports\n", mark(false, "6"))
-	fmt.Println("       Until then anybody who knows the server's address can go around Cloudflare. Either a")
-	fmt.Println("       firewall rule for ports 80 and 443 with Cloudflare's ranges (cf-origin mails you when")
-	fmt.Println("       they change), or \"Authenticated Origin Pulls\" in Cloudflare (SSL/TLS > Origin Server).")
-	fmt.Println("       cf-origin does not do this step.")
+	fmt.Printf("\n%s 6. Let only Cloudflare use HTTPS on this server\n", mark(locked(), "6"))
+	if locked() {
+		fmt.Println("       Locked: nginx demands Cloudflare's certificate (Authenticated Origin Pulls).")
+	} else {
+		fmt.Println("       Until then anybody who knows the server's address can go around Cloudflare.")
+		fmt.Println("       Run:  cf-origin lock")
+		fmt.Println("       It checks that every site is proxied, has \"Authenticated Origin Pulls\" switched on at")
+		fmt.Println("       Cloudflare (itself with a token, or it tells you where), and takes itself off again if")
+		fmt.Println("       visitors are turned away. Take it off any time with: cf-origin unlock")
+	}
+
+	cfgNow := loadConfig()
+	if hasFail2ban() {
+		fmt.Printf("\n%s 7. Make fail2ban's bans count for web visitors\n", mark(cfgNow.Bans, "7"))
+		if cfgNow.Bans {
+			fmt.Printf("       On: nginx answers 403 to the %d addresses fail2ban has banned now.\n", len(bansInFile()))
+		} else {
+			fmt.Println("       Behind the proxy the firewall sees Cloudflare, not the visitor, so a ban does not stop")
+			fmt.Println("       a web request. Run:  cf-origin bans on")
+			fmt.Println("       nginx then turns the banned addresses away itself and follows fail2ban within a minute.")
+		}
+	}
 
 	fmt.Println()
-	if next == "6" {
-		fmt.Println("Everything up to the optional step is done.")
+	if next == "" {
+		fmt.Println("Every step is done.")
 	} else {
 		fmt.Println("Next: step " + next + ".")
 	}

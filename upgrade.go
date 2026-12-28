@@ -250,6 +250,25 @@ func cmdUninstall(args []string) {
 	}
 	os.Remove(cronFile)
 	os.Remove(logrotateFile)
+	if cfg := loadConfig(); cfg.BansCF {
+		if token := apiToken(); token != "" {
+			if _, n, err := cfBansSync(token, nil); err == nil {
+				fmt.Printf("bans: %d rules removed at Cloudflare\n", n)
+			} else {
+				fmt.Printf("bans: the rules at Cloudflare could NOT be removed (%v). Delete them by hand: Security > WAF > Tools, note \"%s\"\n", err, cfBanNote())
+			}
+		} else {
+			fmt.Printf("bans: rules were left at Cloudflare. Delete them by hand: Security > WAF > Tools, note \"%s\"\n", cfBanNote())
+		}
+	}
+	if zoneLocked() {
+		zoneUnlockAtCloudflare()
+	}
+	os.Remove(bansConf)
+	if locked() {
+		os.Remove(lockConf)
+		fmt.Println("lock: taken off (nginx answers every HTTPS client again)")
+	}
 	if exists(nginxConf) {
 		os.Remove(nginxConf)
 		if _, ok := run("nginx", "-t"); ok {
@@ -269,6 +288,10 @@ func cmdUninstall(args []string) {
 			run("fail2ban-client", "reload")
 		}
 		fmt.Println("fail2ban: Cloudflare's ranges are not trusted any more")
+	}
+	if exists(tokenFile) {
+		fmt.Println("The Cloudflare API token stored here is removed with the settings. It is still valid at Cloudflare:")
+		fmt.Println("delete it there too (https://dash.cloudflare.com/profile/api-tokens).")
 	}
 	os.RemoveAll(etcDir)
 	os.RemoveAll(stateDir)

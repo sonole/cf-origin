@@ -43,6 +43,7 @@ func copyFile(src, dst string, mode os.FileMode) error {
 }
 
 func writeCron(cfg config) {
+	text := ""
 	if cfg.Cron {
 		h, _ := os.Hostname()
 		minute := crc32.ChecksumIEEE([]byte(h)) % 60
@@ -50,7 +51,13 @@ func writeCron(cfg config) {
 		if cfg.Schedule == "weekly" {
 			when = fmt.Sprintf("%d 4 * * 1", minute)
 		}
-		writeFile(cronFile, "# Written by cf-origin: follow Cloudflare's address ranges.\n"+when+" root "+binPath+" refresh --quiet\n", 0o644)
+		text += "# Written by cf-origin: follow Cloudflare's address ranges.\n" + when + " root " + binPath + " refresh --quiet\n"
+	}
+	if cfg.Bans {
+		text += "# Written by cf-origin: nginx follows fail2ban's bans.\n* * * * * root " + binPath + " bans sync --quiet >/dev/null 2>&1\n"
+	}
+	if text != "" {
+		writeFile(cronFile, text, 0o644)
 	} else {
 		os.Remove(cronFile)
 	}

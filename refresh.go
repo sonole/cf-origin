@@ -23,8 +23,12 @@ func lock() {
 	if err != nil {
 		return
 	}
-	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		die("another cf-origin is running")
+	// Another run (the one of every minute, say) is usually done within a second: wait for it a little.
+	for i := 0; syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil; i++ {
+		if i >= 40 {
+			die("another cf-origin has been running for 20 seconds; try again when it is done")
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 	// Kept open, and so locked, until the program ends.
 	lockFile = f
@@ -81,4 +85,11 @@ func cmdRefresh(args []string) {
 	yn := map[bool]string{true: "yes", false: "no"}
 	logf("refresh ok: %d ranges, changed: %s", len(ranges), yn[changed])
 	say("refresh ok: %d ranges", len(ranges))
+	refreshPullCA(cfg)
+	// Certificates issued through the API are kept valid by the same run.
+	if done, problems := renewCerts(cfg, false); len(done)+len(problems) > 0 {
+		for _, l := range append(done, problems...) {
+			say("%s", l)
+		}
+	}
 }

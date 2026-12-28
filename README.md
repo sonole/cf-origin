@@ -58,6 +58,9 @@ it up **before** switching the proxy on.
 | `cf-origin cert install [--domain NAME] [--cert FILE --key FILE] [--force]` | Installs a Cloudflare origin certificate: guided with paste, or from two files. |
 | `cf-origin test-mail` | Sends a test mail and reports from the mail log what the receiving side answered. |
 | `cf-origin upgrade [--check] [FILE\|URL] [--force]` | Looks for a newer release, installs it, keeps the old program, sets up and checks again. |
+| `cf-origin bans on` / `off` / `list` | nginx answers 403 to the addresses fail2ban has banned; see below. |
+| `cf-origin lock` / `unlock` | nginx answers over HTTPS only to Cloudflare (Authenticated Origin Pulls); see below. |
+| `cf-origin cloudflare ...` | Optional, with an API token: check and set zone settings; see below. |
 | `cf-origin uninstall` | Takes out everything `install` and `refresh` put in; certificates stay. Warns and asks while a site is still proxied (`--yes` skips the question). |
 
 ## What `status` checks
@@ -98,6 +101,92 @@ Either way it then asks the server which certificate it presents for the name.
 The order that never shows a visitor a warning: set SSL mode "Full (strict)" in Cloudflare, switch the proxy on while
 the publicly trusted certificate is still installed, and only then install the origin certificate.
 
+## Bans: make fail2ban count for web visitors
+
+Behind the proxy, fail2ban still reads the right addresses in the logs and "bans" them, but its firewall rule never
+matches a web request: the packets come from Cloudflare. nginx does know the visitor, so it can do the refusing:
+
+```sh
+cf-origin bans on
+```
+
+nginx then answers `403` to every address fail2ban has banned in any jail, and a run every minute follows new bans and
+unbans. `cf-origin bans list` shows them, `cf-origin bans off` stops it. No token is needed, and fail2ban's own
+configuration is not touched. Never denied, even when banned: Cloudflare's ranges, this server's own addresses, private
+addresses, and anything a jail is told to ignore.
+
+Limits: a ban takes up to a minute to reach nginx. The banned visitor's request still travels to the server and is
+refused there. A site whose own nginx settings contain `allow` or `deny` lines does not inherit the list.
+
+**With a token, also at Cloudflare.** `cf-origin bans cloudflare on` gives every banned address an IP Access Rule
+"block" in the zones of this server, so the visitor is stopped at Cloudflare and no longer reaches the server. The same
+minute run adds and removes the rules; they carry the note `cf-origin ban (fail2ban on <host>)`, and cf-origin never
+touches a rule without exactly that note. `cf-origin bans cloudflare off` removes them. The token needs one more
+permission for this, "Firewall Services: Edit"; the command says so when it is missing. At most 200 rules are changed
+per zone in one run.
+
+## Lock: only Cloudflare may reach the sites
+
+Whoever knows the server's address can go around Cloudflare, and with it around its firewall and rate limits.
+
+```sh
+cf-origin lock
+```
+
+After it, nginx answers over HTTPS only to clients that show Cloudflare's origin-pull certificate
+([Authenticated Origin Pulls](https://developers.cloudflare.com/ssl/origin-configuration/authenticated-origin-pull/));
+everybody else gets `400 No required SSL certificate was sent`. No token is needed. What it does, in this order:
+
+1. checks that every site of the server (on Plesk also its webmail name) is behind the proxy, and that the sites
+   answer through Cloudflare now; otherwise it stops and changes nothing;
+2. has "Authenticated Origin Pulls" switched on at Cloudflare: itself with a token, or it tells where and asks;
+3. downloads Cloudflare's origin-pull CA, checks it, writes one nginx file, tests and reloads;
+4. asks for each site through Cloudflare and once directly. **If visitors are turned away it takes the lock off again
+   at once** and says so.
+
+`cf-origin unlock` takes it off. While it is on, `status` checks both ways on every run, and the cron run follows a new
+CA when Cloudflare publishes one.
+
+Limits: the lock is for the whole nginx, so every site must be proxied (locking single sites is not built yet). Plain
+HTTP on port 80 still answers directly; with "Always Use HTTPS" on, Cloudflare never uses it. The certificate Cloudflare
+shows is shared by all its customers: it proves that a request comes from Cloudflare, not from your zone.
+
+**With a token, a certificate of your own.** `cf-origin lock --zone-cert` closes that last gap. It builds on the plain
+lock: cf-origin makes a CA that exists only on this server, signs a client certificate with it, hands that to Cloudflare
+for your zone (zone-level Authenticated Origin Pulls), and then lets nginx trust that CA alone. A request that comes
+through somebody else's Cloudflare account is refused too. During the change nginx accepts both certificates, so
+visitors are never turned away; if Cloudflare does not start showing the new one, it stays that way and the command
+says so. The certificate at Cloudflare runs two years; the cron run replaces it when under 30 days are left (upload the
+new one, wait until it is in use, delete the old one) and mails. `cf-origin lock --renew` does it now, `cf-origin unlock`
+removes the lock and the certificate at Cloudflare.
+
+## With a Cloudflare API token (optional)
+
+Nothing above needs access to your Cloudflare account. If you want cf-origin to look at and set things there for you,
+connect it once, at install time or any time later:
+
+```sh
+cf-origin cloudflare connect
+```
+
+It says which token to create (a custom token limited to the zones of this server, and to this server's address), waits
+for it to be pasted without showing it, checks it, and stores it in `/etc/cf-origin/cloudflare-token`, readable by root
+only. `cf-origin cloudflare disconnect` removes it (refused while something that needs it is still on at Cloudflare). A
+read-only token is enough for the checks.
+
+| Command | What it does |
+|---|---|
+| `cf-origin cloudflare check` | Compares each zone with the recommended settings: SSL mode Full (strict), Always Use HTTPS, minimum TLS 1.2, TLS 1.3, Automatic HTTPS Rewrites, DNSSEC, HSTS. **Without a token** it explains each one and where to set it in the dashboard. |
+| `cf-origin cloudflare apply` | Sets what is not as recommended, asking for each one. `--yes` sets all but DNSSEC and HSTS; those two are only set when named (`--dnssec`, `--hsts`), because DNSSEC needs a DS record entered at the registrar and browsers remember HSTS for months. |
+| `cf-origin cert install --api` | Cloudflare issues the origin certificate; the key is made on this server and never leaves it. Nothing to paste. The cron run renews such a certificate when under 30 days are left, and mails. |
+| `cf-origin cert renew [--force]` | Renews those certificates now. |
+| `cf-origin bans cloudflare on` / `off` | The addresses fail2ban has banned are also blocked at Cloudflare; see "Bans". Needs "Firewall Services: Edit" on the token. |
+| `cf-origin lock --zone-cert` | The lock with a client certificate that belongs to your zone alone; see "Lock". |
+
+Full (strict) is only set when the certificate this server presents would pass it; otherwise Cloudflare would answer
+visitors with error 526. With a token, `status` also checks the token and the SSL mode, and `guide` reads step 2
+instead of asking you to confirm it.
+
 ## Upgrade
 
 `cf-origin upgrade` asks GitHub for the latest release. If it is newer than the installed version it downloads that
@@ -121,12 +210,9 @@ Settings are kept. Changes of layout between versions are handled by the new ver
 
 ## What it does not do
 
-* It does not touch Cloudflare: no API token, no DNS, no proxy switch.
-* It does not close the server to non-Cloudflare visitors. A firewall rule for ports 80 and 443, or Cloudflare's
-  Authenticated Origin Pulls, does that. If such a firewall lists the ranges by hand, the change mail tells you when to
-  update it.
-* Once a site is proxied, a fail2ban ban of a web visitor no longer blocks anything: the connection comes from
-  Cloudflare. Blocking web attackers is then Cloudflare's job. Jails for SSH and mail work as before.
+
+* Without a token it does not touch Cloudflare at all. With one, it changes only the zone settings named above, and
+  only when asked; it never changes DNS records or the proxy switch.
 * The Plesk panel itself (port 8443) cannot restore visitor addresses; keep it off the proxy.
 
 ## Supported and tested

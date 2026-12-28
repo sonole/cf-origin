@@ -283,12 +283,26 @@ func cmdCert(args []string) {
        cf-origin cert install --domain NAME[,NAME...]                    guided, for these sites
        cf-origin cert install --domain NAME[,NAME...] --cert FILE --key FILE     from two files
        --force installs although a name is not behind the proxy or the certificate is not Cloudflare's`
+	if len(args) > 0 && args[0] == "renew" {
+		lock()
+		done, problems := renewCerts(loadConfig(), len(args) > 1 && args[1] == "--force")
+		for _, l := range append(done, problems...) {
+			fmt.Println(l)
+		}
+		if len(done)+len(problems) == 0 {
+			fmt.Println("nothing to renew: no certificate issued through the API has under 30 days left")
+		}
+		if len(problems) > 0 {
+			os.Exit(1)
+		}
+		return
+	}
 	if len(args) == 0 || args[0] != "install" {
 		die(usage)
 	}
 	var domains []string
 	var certPath, keyPath string
-	force := false
+	force, viaAPI, validity := false, false, 5475
 	for i := 1; i < len(args); i++ {
 		next := func() string {
 			if i+1 >= len(args) {
@@ -310,6 +324,17 @@ func cmdCert(args []string) {
 			keyPath = next()
 		case "--force":
 			force = true
+		case "--api":
+			viaAPI = true
+		case "--days":
+			validity, _ = strconv.Atoi(next())
+			ok := false
+			for _, v := range validities {
+				ok = ok || v == validity
+			}
+			if !ok {
+				die("--days takes one of 7, 30, 90, 365, 730, 1095, 5475 (the validities Cloudflare offers)")
+			}
 		default:
 			die("unknown option for cert install: %s", args[i])
 		}
@@ -323,8 +348,36 @@ func cmdCert(args []string) {
 	}
 
 	var certPEM, keyPEM []byte
-	guided := certPath == ""
-	if !guided {
+	guided := certPath == "" && !viaAPI
+	if viaAPI {
+		token := apiToken()
+		if certPath != "" {
+			die("--api issues the certificate itself: give no files with it")
+		}
+		if token == "" {
+			die("not connected to Cloudflare. First: cf-origin cloudflare connect   (or paste the certificate: cf-origin cert install)")
+		}
+		if len(domains) == 0 {
+			tty, err := os.Open("/dev/tty")
+			if err != nil || !isTerminal(os.Stdout) {
+				die("say which sites: cf-origin cert install --api --domain NAME[,NAME...]")
+			}
+			domains = chooseSites(bufio.NewReader(tty), ranges, force)
+			tty.Close()
+		}
+		for _, d := range domains {
+			proxiedCheck(d, ranges, force)
+		}
+		hostnames, err := apiHostnames(token, domains)
+		if err != nil {
+			die("%v", err)
+		}
+		fmt.Printf("asking Cloudflare for an origin certificate for: %s (%d days)\n", strings.Join(hostnames, " "), validity)
+		var e error
+		if certPEM, keyPEM, e = apiIssue(token, hostnames, validity); e != nil {
+			die("no certificate was issued, nothing is changed. %v", e)
+		}
+	} else if !guided {
 		if len(domains) == 0 {
 			die(usage)
 		}
@@ -403,7 +456,7 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 		die("the certificate does not cover %s (names above). Nothing was installed", strings.Join(uncovered, ", "))
 	}
 	fmt.Println("  ok: it covers " + strings.Join(domains, ", "))
-	if !guided {
+	if !guided && !viaAPI {
 		for _, d := range domains {
 			proxiedCheck(d, ranges, force)
 		}
@@ -415,12 +468,20 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 		installCert(domain, cert, certPEM, keyPEM)
 		os.MkdirAll(stateDir+"/certs", 0o755)
 		os.WriteFile(stateDir+"/certs/"+domain, certPEM, 0o644)
+		if viaAPI {
+			writeFile(apiCertMark(domain), fmt.Sprint(validity)+"\n", 0o644)
+		} else {
+			os.Remove(apiCertMark(domain))
+		}
 		logf("origin certificate installed for %s (valid until %s)", domain, cert.NotAfter.Format("2006-01-02"))
 	}
 	fmt.Println()
 	// A panel rebuilds and reloads the web server after the assignment, which takes a while. Wait for it
 	// before judging; on a server without a panel the two lines have to be put in by hand first.
 	wait := 2 * time.Second
+	if reloadedForCert {
+		wait = 15 * time.Second // a reload is taken up by nginx's workers a moment later
+	}
 	if platform() == "plesk" {
 		wait = 90 * time.Second
 		if n, err := strconv.Atoi(os.Getenv("CF_ORIGIN_CERT_WAIT")); err == nil {
@@ -453,6 +514,9 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 		os.Exit(1)
 	}
 }
+
+// reloadedForCert: nginx was reloaded for a certificate in this run, so it is worth waiting for it.
+var reloadedForCert bool
 
 // installCert puts the checked certificate in place for one site.
 func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) {
@@ -515,6 +579,17 @@ func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) 
 		die("could not store the key: %v", err)
 	}
 	os.Chmod(dir+"/key.pem", 0o600)
+	// Where nginx already reads these two files, a reload is all it takes.
+	if full, _ := run("nginx", "-T"); hasNginx() && strings.Contains(full, dir+"/cert.pem") {
+		if _, ok := run("nginx", "-t"); ok {
+			nginxReload()
+			reloadedForCert = true
+			fmt.Println("  Stored, and nginx (which already reads these files) is reloaded.")
+			return
+		}
+		fmt.Println("  Stored, but nginx -t fails now, so nginx was not reloaded: look at it.")
+		return
+	}
 	fmt.Println("  Stored. This server has no panel, so put these two lines into its server block and reload nginx:")
 	fmt.Printf("    ssl_certificate     %s/cert.pem;\n    ssl_certificate_key %s/key.pem;\n", dir, dir)
 }

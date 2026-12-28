@@ -83,6 +83,32 @@ t "refresh back" $CF refresh
 t "the dropped range is no longer ignored by fail2ban" bash -c '! fail2ban-client get sshd ignoreip | grep -qx ".- 127.0.0.1"'
 t "mail names the removed range" grep -q 'Removed: 127.0.0.1/32' /tmp/mail.txt
 
+echo "== bans: nginx turns away what fail2ban has banned (localhost trusted again, to play a visitor behind Cloudflare)"
+BANS=/etc/nginx/conf.d/00-cf-origin-bans.conf
+echo "127.0.0.1/32" >> /srv/lists/v4; $CF refresh --quiet
+as() { curl -s -o /dev/null -w '%{http_code}' -H "CF-Connecting-IP: $1" http://127.0.0.1/; }
+t "sync is refused before it is switched on" not $CF bans sync
+fail2ban-client set sshd banip 203.0.113.50 >/dev/null; fail2ban-client set sshd banip 173.245.48.9 >/dev/null; fail2ban-client set nginx-botsearch banip 10.1.2.3 >/dev/null
+t "a visitor banned by fail2ban still gets through before" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "CF-Connecting-IP: 203.0.113.50" http://127.0.0.1/)" = 200 ]'
+t "bans on" bash -c "$CF bans on | grep -q 'nginx now answers 403 to the 1 addresses'"
+sleep 1
+t "the banned visitor gets 403 from nginx" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "CF-Connecting-IP: 203.0.113.50" http://127.0.0.1/)" = 403 ]'
+t "another visitor is served" bash -c '[ "$(curl -s -o /dev/null -w "%{http_code}" -H "CF-Connecting-IP: 203.0.113.51" http://127.0.0.1/)" = 200 ]'
+t "a Cloudflare address and a private address are never denied, even when banned" bash -c "! grep -q '173.245.48.9\|10.1.2.3' $BANS"
+t "the cron file has the minute line next to the refresh" bash -c "grep -q '\* \* \* \* \* root .* bans sync' /etc/cron.d/cf-origin && grep -q ' refresh --quiet' /etc/cron.d/cf-origin"
+t "status reports it, and says what is never denied" bash -c "$CF status > /tmp/b1.out; grep -q 'ok    nginx denies the 1 addresses fail2ban has banned now' /tmp/b1.out && grep -q '2 banned entries are never denied' /tmp/b1.out && grep -q 'ok    cron: .* refresh --quiet' /tmp/b1.out"
+fail2ban-client set sshd banip 198.51.100.7 >/dev/null
+t "a new ban is taken over by the next run" bash -c "$CF bans sync | grep -q 'added: 198.51.100.7' && grep -q 'deny 198.51.100.7;' $BANS"
+t "a run with nothing new changes nothing and does not reload" bash -c "b=\$(stat -c %Y $BANS); sleep 1; $CF bans sync | grep -q 'no change' && [ \"\$(stat -c %Y $BANS)\" = \"\$b\" ]"
+fail2ban-client set sshd unbanip 203.0.113.50 >/dev/null
+t "an unban is followed, and the visitor is served again" bash -c "$CF bans sync | grep -q 'removed: 203.0.113.50'; sleep 1; [ \"\$(curl -s -o /dev/null -w '%{http_code}' -H 'CF-Connecting-IP: 203.0.113.50' http://127.0.0.1/)\" = 200 ]"
+t "bans list" bash -c "$CF bans list | grep -q '198.51.100.7'"
+t "guide shows the step done" bash -c "$CF guide | grep -q 'done\] 7. Make fail2ban.s bans count'"
+t "install --yes keeps it switched on" bash -c "$CF install --yes >/dev/null 2>&1; grep -q 'BLOCK_BANNED=yes' /etc/cf-origin/config && grep -q 'bans sync' /etc/cron.d/cf-origin"
+t "bans off: file and cron line gone, nobody is turned away" bash -c "$CF bans off >/dev/null && test ! -e $BANS && ! grep -q 'bans sync' /etc/cron.d/cf-origin && nginx -t 2>/dev/null"
+fail2ban-client unban --all >/dev/null 2>&1
+echo $V4 | tr ' ' '\n' > /srv/lists/v4; $CF refresh --quiet; : > /tmp/mail.txt
+
 echo "== failures change nothing"
 cp $CONF /tmp/conf.good; : > /tmp/mail.txt
 echo "<html>error</html>" > /srv/lists/v4
@@ -169,7 +195,7 @@ echo "== origin certificate (plain server)"
 cd /tmp
 openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 -subj "/O=CloudFlare, Inc./OU=CloudFlare Origin SSL Certificate Authority" >/dev/null 2>&1
 mk() { openssl req -newkey rsa:2048 -nodes -keyout "$1.key" -out "$1.csr" -subj "/CN=$2" >/dev/null 2>&1
-       openssl x509 -req -in "$1.csr" -CA "${3:-ca.pem}" -CAkey "${4:-ca.key}" -CAcreateserial -out "$1.pem" -days 30 -extfile <(echo "subjectAltName=DNS:$2,DNS:*.$2") >/dev/null 2>&1; }
+       openssl x509 -req -in "$1.csr" -CA "${3:-ca.pem}" -CAkey "${4:-ca.key}" -CAcreateserial -out "$1.pem" -days 90 -extfile <(echo "subjectAltName=DNS:$2,DNS:*.$2") >/dev/null 2>&1; }
 mk good shop.example; mk other other.example
 openssl req -x509 -newkey rsa:2048 -nodes -keyout self.key -out self.pem -days 30 -subj "/CN=shop.example" -addext "subjectAltName=DNS:shop.example" >/dev/null 2>&1
 t "a key that belongs to another certificate is refused" not $CF cert install --domain shop.example --cert good.pem --key other.key
@@ -222,9 +248,164 @@ cat good.key good.pem | paste "--domain notproxied.example" > /tmp/guided5.out
 t "a name that is not proxied is refused before anything is asked for" bash -c "grep -q 'is not behind Cloudflare' /tmp/guided5.out && ! grep -q 'Step 1 of 2' /tmp/guided5.out"
 t "www of a wildcard is covered" bash -c "$CF cert install --domain www.shop.example --cert good.pem --key good.key | grep -q 'it covers www.shop.example'"
 
+echo "== Cloudflare API (optional; a stand-in for the API on 127.0.0.1:8098)"
+(python3 /src/tests/fake-cloudflare.py 8098 >/dev/null 2>&1 &); sleep 1
+export CF_ORIGIN_API=http://127.0.0.1:8098
+TOK=/etc/cf-origin/cloudflare-token
+t "check without a token explains where to set each thing by hand" bash -c "$CF cloudflare check > /tmp/c0.out && grep -q 'SSL/TLS > Overview' /tmp/c0.out && grep -q 'DNSSEC' /tmp/c0.out && grep -q 'cf-origin cloudflare connect' /tmp/c0.out"
+t "apply without a token is refused" not $CF cloudflare apply --yes
+t "cert install --api without a token is refused" not $CF cert install --api --domain shop.example
+echo "bad-token" > /tmp/tok.bad; echo "good-token-0123456789" > /tmp/tok.good; echo "readonly-token-0123456789" > /tmp/tok.ro
+t "a token Cloudflare refuses is not stored" bash -c "! $CF cloudflare connect --token-file /tmp/tok.bad > /tmp/c1.out 2>&1; grep -q 'nothing is stored' /tmp/c1.out && test ! -e $TOK"
+t "connect without a terminal and without a file is refused" not $CF cloudflare connect
+echo "ip=203.0.113.5" > /srv/lists/trace; export CF_ORIGIN_TRACE_URL=http://127.0.0.1:8099/trace
+{ sleep 4; echo good-token-0123456789; } | script -qec "$CF cloudflare connect" /dev/null 2>&1 | tr -d '\r' > /tmp/cg.out
+t "guided connect follows Cloudflare's form: name, zone, permissions, expiration, address" bash -c "grep -q 'Token name:  cf-origin-' /tmp/cg.out && grep -q 'Include  |  Specific zone' /tmp/cg.out && grep -q 'DNS                     Read' /tmp/cg.out && grep -q 'under \"Cache & Performance\"' /tmp/cg.out && grep -q 'Token expiration:  No expiration' /tmp/cg.out && grep -q 'Client IP address filtering:  Allow' /tmp/cg.out"
+t "it names the address Cloudflare sees this server under, and says IPv6 was tried" bash -c "grep -q '203.0.113.5' /tmp/cg.out && grep -q 'over IPv4 only (it was tried over IPv6 too)' /tmp/cg.out"
+t "the pasted token is not shown, and is stored" bash -c "! grep -q 'good-token' /tmp/cg.out && grep -q 'Cloudflare accepts the token' /tmp/cg.out && test -f $TOK"
+$CF cloudflare disconnect >/dev/null
+t "a refused token names the addresses the filter must hold" bash -c "$CF cloudflare connect --token-file /tmp/tok.bad 2>&1 | grep -q 'Cloudflare sees this server as 203.0.113.5'"
+t "a good token is stored, for root only, and the zone is found" bash -c "$CF cloudflare connect --token-file /tmp/tok.good > /tmp/c2.out && grep -q 'zone shop.example (active) for: .*shop.example' /tmp/c2.out && [ \"\$(stat -c %a $TOK)\" = 600 ]"
+t "the token is in no output and not in the log" bash -c "! grep -rq 'good-token' /tmp/c2.out /var/log/cf-origin.log"
+t "check fails on SSL mode Flexible and warns about the rest" bash -c "! $CF cloudflare check > /tmp/c3.out; grep -q 'FAIL  SSL mode: Flexible' /tmp/c3.out && grep -q 'warn  Minimum TLS version: 1.0' /tmp/c3.out && grep -q 'warn  Always Use HTTPS: off' /tmp/c3.out && grep -q 'ok    Automatic HTTPS Rewrites: on' /tmp/c3.out && grep -q 'warn  DNSSEC: disabled' /tmp/c3.out"
+t "status reports the SSL mode as a failure" bash -c "! $CF status > /tmp/c3s.out; grep -q 'FAIL  shop.example (.*): SSL mode Flexible' /tmp/c3s.out && grep -q 'the stored token is accepted' /tmp/c3s.out"
+t "guide reads the SSL mode and makes step 2 the next one" bash -c "$CF guide > /tmp/c3g.out; grep -q 'NEXT\] 2. In Cloudflare' /tmp/c3g.out && grep -q 'SSL mode: Flexible' /tmp/c3g.out"
+t "apply without a terminal and without --yes is refused" not $CF cloudflare apply
+: > /tmp/cfapi/calls
+t "apply --yes sets the safe ones" bash -c "$CF cloudflare apply --yes > /tmp/c4.out; grep -q 'PATCH /zones/z1/settings/ssl \"strict\"' /tmp/cfapi/calls && grep -q 'settings/min_tls_version \"1.2\"' /tmp/cfapi/calls && grep -q 'settings/always_use_https \"on\"' /tmp/cfapi/calls && grep -q 'settings/tls_1_3 \"on\"' /tmp/cfapi/calls"
+t "apply --yes leaves DNSSEC and HSTS alone, and says so" bash -c "! grep -q 'dnssec\|security_header' /tmp/cfapi/calls && grep -q 'name it with --dnssec' /tmp/c4.out && grep -q 'name it with --hsts' /tmp/c4.out"
+t "apply does not touch what is already as recommended" bash -c "! grep -q automatic_https_rewrites /tmp/cfapi/calls"
+t "check passes afterwards (warnings only for DNSSEC and HSTS)" bash -c "$CF cloudflare check > /tmp/c5.out && grep -q 'ok    SSL mode: Full (strict)' /tmp/c5.out && ! grep -q FAIL /tmp/c5.out"
+t "status and guide agree" bash -c "$CF status | grep -q 'ok    shop.example: SSL mode Full (strict)' && $CF guide | grep -q 'done\] 2. In Cloudflare'"
+t "apply --yes --dnssec switches it on and shows the DS record for the registrar" bash -c "$CF cloudflare apply --yes --dnssec > /tmp/c6.out; grep -q 'DS 2371 13 2' /tmp/c6.out && grep -q 'at the registrar' /tmp/c6.out"
+t "apply --yes --hsts sets six months without subdomains" bash -c "$CF cloudflare apply --yes --hsts >/dev/null; grep -q '\"max_age\": 15552000' /tmp/cfapi/state.json && grep -q '\"include_subdomains\": false' /tmp/cfapi/state.json"
+# Strict is refused when this server's certificate would not pass.
+python3 - <<'PY'
+import json; s=json.load(open('/tmp/cfapi/state.json')); s['ssl']='full'; json.dump(s,open('/tmp/cfapi/state.json','w'))
+PY
+cp /etc/ssl/cf-origin/shop.example/cert.pem /tmp/keep.pem; cp /etc/ssl/cf-origin/shop.example/key.pem /tmp/keep.key
+cp /tmp/self.pem /etc/ssl/cf-origin/shop.example/cert.pem; cp /tmp/self.key /etc/ssl/cf-origin/shop.example/key.pem; nginx -s reload; sleep 1
+t "Full (strict) is not set while this server's certificate would be refused" bash -c "! $CF cloudflare apply --yes > /tmp/c7.out; grep -q 'NOT set: not switched to Full (strict)' /tmp/c7.out && grep -q '\"ssl\": \"full\"' /tmp/cfapi/state.json"
+cp /tmp/keep.pem /etc/ssl/cf-origin/shop.example/cert.pem; cp /tmp/keep.key /etc/ssl/cf-origin/shop.example/key.pem; nginx -s reload; sleep 1
+$CF cloudflare apply --yes >/dev/null
+t "cert install --api: issued, installed, and what the server presents" bash -c "$CF cert install --api --domain shop.example > /tmp/c8.out 2>&1; grep -q 'asking Cloudflare for an origin certificate for: shop.example \*.shop.example (5475 days)' /tmp/c8.out && grep -q 'shop.example: the server presents this certificate' /tmp/c8.out"
+t "the key was made here and is private" bash -c "[ \"\$(stat -c %a /etc/ssl/cf-origin/shop.example/key.pem)\" = 600 ] && openssl rsa -in /etc/ssl/cf-origin/shop.example/key.pem -check -noout >/dev/null 2>&1"
+t "status says it is renewed through the API" bash -c "$CF status | grep -q 'shop.example: valid for .* cf-origin renews it through the API'"
+t "nothing to renew while it is fresh" bash -c "$CF cert renew | grep -q 'nothing to renew'"
+t "--days takes only Cloudflare's validities" not $CF cert install --api --domain shop.example --days 45
+$CF cert install --api --domain shop.example --days 7 >/dev/null 2>&1
+before=$(openssl x509 -in /var/lib/cf-origin/certs/shop.example -noout -serial); : > /tmp/mail.txt
+t "the cron run renews a certificate with under 30 days left, keeps its validity, and mails" bash -c "$CF refresh --quiet; [ \"\$(openssl x509 -in /var/lib/cf-origin/certs/shop.example -noout -serial)\" != '$before' ] && grep -q 'origin certificate renewed' /tmp/mail.txt && $CF status | grep -q 'shop.example: the server presents this certificate'"
+touch /tmp/cfapi/no-certs; : > /tmp/mail.txt
+t "a renewal Cloudflare refuses is mailed, and the old certificate stays" bash -c "$CF refresh --quiet; grep -q 'origin certificate NOT renewed' /tmp/mail.txt && grep -q 'quota' /tmp/mail.txt && $CF status | grep -q 'shop.example: the server presents this certificate'"
+rm /tmp/cfapi/no-certs
+t "cert renew --force renews now" bash -c "$CF cert install --api --domain shop.example >/dev/null 2>&1; b=\$(openssl x509 -in /var/lib/cf-origin/certs/shop.example -noout -serial); $CF cert renew --force >/dev/null; [ \"\$(openssl x509 -in /var/lib/cf-origin/certs/shop.example -noout -serial)\" != \"\$b\" ]"
+t "a pasted certificate takes the site out of the API renewals" bash -c "cd /tmp && $CF cert install --domain shop.example --cert good.pem --key good.key >/dev/null && test ! -e /var/lib/cf-origin/cert-api-shop.example"
+t "a read-only token can check but not set, and says why" bash -c "$CF cloudflare connect --token-file /tmp/tok.ro >/dev/null && python3 -c \"import json; s=json.load(open('/tmp/cfapi/state.json')); s['tls_1_3']='off'; json.dump(s,open('/tmp/cfapi/state.json','w'))\" && $CF cloudflare check >/dev/null; ! $CF cloudflare apply --yes > /tmp/c9.out; grep -q 'NOT set: Cloudflare refused .* lacks the permission' /tmp/c9.out"
+t "disconnect removes the token and says to delete it at Cloudflare" bash -c "$CF cloudflare disconnect | grep -q 'delete it there too' && test ! -e $TOK"
+t "status has no Cloudflare section when disconnected" bash -c "$CF status > /tmp/c10.out; ! grep -q 'Cloudflare account (API)' /tmp/c10.out"
+unset CF_ORIGIN_API
+echo "== lock: only Cloudflare may use HTTPS here (a stand-in for Cloudflare's edge on 127.0.0.1:8443)"
+cd /tmp
+openssl req -x509 -newkey rsa:2048 -nodes -keyout pull.key -out /srv/lists/pullca.pem -days 60 -subj "/O=CloudFlare, Inc./CN=origin-pull.cloudflare.net" >/dev/null 2>&1
+openssl req -newkey rsa:2048 -nodes -keyout edge-client.key -out edge-client.csr -subj "/CN=edge" >/dev/null 2>&1
+openssl x509 -req -in edge-client.csr -CA /srv/lists/pullca.pem -CAkey pull.key -CAcreateserial -out edge-client.pem -days 30 >/dev/null 2>&1
+edge() { # with or without Cloudflare's certificate
+  local cert=""; [ "$1" = with ] && cert="proxy_ssl_certificate /tmp/edge-client.pem; proxy_ssl_certificate_key /tmp/edge-client.key;"
+  printf 'server { listen 127.0.0.1:8443 ssl; server_name _; ssl_certificate /tmp/good.pem; ssl_certificate_key /tmp/good.key; ssl_verify_client off;\n  location / { proxy_pass https://127.0.0.1:443; proxy_ssl_server_name on; proxy_ssl_name $host; proxy_set_header Host $host; %s } }\n' "$cert" > /etc/nginx/conf.d/zz-edge.conf
+  nginx -s reload; sleep 1
+}
+edge without
+export CF_ORIGIN_EDGE=127.0.0.1:8443 CF_ORIGIN_PULL_CA_URL=http://127.0.0.1:8099/pullca.pem CF_ORIGIN_LOCK_SETTLE=1 CF_ORIGIN_LOCK_PATIENCE=5
+LOCK=/etc/nginx/conf.d/00-cf-origin-lock.conf
+direct() { curl -sk -o /tmp/direct.out -w '%{http_code}' --resolve shop.example:443:127.0.0.1 https://shop.example/; }
+t "lock without a terminal and without --yes is refused" not $CF lock
+t "lock refuses while a site is not behind the proxy, and changes nothing" bash -c "! $CF lock --yes > /tmp/l0.out 2>&1; grep -q 'notproxied.example is NOT behind' /tmp/l0.out && grep -q 'would stop working for visitors' /tmp/l0.out && test ! -e $LOCK"
+printf 'server { listen 80; server_name www.shop.example; }\n' > /etc/nginx/conf.d/more.conf; nginx -s reload; sleep 1
+t "when Cloudflare does not show its certificate, the lock takes itself off again" bash -c "! $CF lock --yes > /tmp/l1.out 2>&1; grep -q 'visitors were turned away' /tmp/l1.out && grep -q 'taken off again' /tmp/l1.out && test ! -e $LOCK"
+t "and the site answers everybody as before" bash -c '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve shop.example:443:127.0.0.1 https://shop.example/)" != 400 ]'
+edge with
+t "lock: on, with the proof both ways" bash -c "$CF lock --yes > /tmp/l2.out 2>&1; grep -q 'shop.example answers through Cloudflare' /tmp/l2.out && grep -q 'asked directly, without Cloudflare.s certificate, this server refuses (400)' /tmp/l2.out && test -f $LOCK"
+t "a direct visitor is refused by nginx" bash -c '[ "$(curl -sk -o /tmp/direct.out -w "%{http_code}" --resolve shop.example:443:127.0.0.1 https://shop.example/)" = 400 ] && grep -q "No required SSL certificate" /tmp/direct.out'
+t "through the edge the site still answers" bash -c '[ "$(curl -sk -o /dev/null -w "%{http_code}" -H "Host: shop.example" https://127.0.0.1:8443/)" != 400 ]'
+t "status checks the lock and passes" bash -c "$CF status > /tmp/l3.out; grep -q 'ok    nginx demands Cloudflare.s certificate' /tmp/l3.out && grep -q 'ok    asked directly, without Cloudflare.s certificate, this server refuses' /tmp/l3.out && grep -q 'RESULT: ok' /tmp/l3.out || { grep -v '  ok  ' /tmp/l3.out; false; }"
+t "guide shows the last step done" bash -c "$CF guide | grep -q 'done\] 6. Let only Cloudflare use HTTPS'"
+t "the certificate checks still work on a locked server" bash -c "$CF status | grep -q 'shop.example: the server presents this certificate'"
+edge without
+t "status fails when Cloudflare stops showing its certificate, and says how to let visitors in" bash -c "! $CF status > /tmp/l4.out; grep -q 'FAIL  shop.example: visitors are turned away' /tmp/l4.out && grep -q 'cf-origin unlock' /tmp/l4.out"
+edge with
+openssl req -x509 -newkey rsa:2048 -nodes -keyout pull2.key -out /srv/lists/pullca.pem -days 90 -subj "/O=CloudFlare, Inc./CN=origin-pull.cloudflare.net" >/dev/null 2>&1; : > /tmp/mail.txt
+t "the cron run takes over a new CA that Cloudflare publishes, keeps the old one, and mails" bash -c "$CF refresh --quiet; cmp -s /srv/lists/pullca.pem /etc/ssl/cf-origin/origin-pull-ca.pem && test -f /etc/ssl/cf-origin/origin-pull-ca.pem.old && grep -q 'origin-pull CA changed' /tmp/mail.txt"
+echo "not a certificate" > /srv/lists/pullca.pem
+t "something that is not Cloudflare's CA is never taken over" bash -c "$CF refresh --quiet; openssl x509 -in /etc/ssl/cf-origin/origin-pull-ca.pem -noout -subject | grep -qi cloudflare"
+t "unlock takes it off" bash -c "$CF unlock | grep -q 'The lock is off' && test ! -e $LOCK && [ \"\$(curl -sk -o /dev/null -w '%{http_code}' --resolve shop.example:443:127.0.0.1 https://shop.example/)\" != 400 ]"
+t "lock with a bad CA download changes nothing" bash -c "! $CF lock --yes > /tmp/l5.out 2>&1; grep -q 'is not a certificate' /tmp/l5.out && test ! -e $LOCK"
+cp /etc/ssl/cf-origin/origin-pull-ca.pem /srv/lists/pullca.pem
+openssl x509 -req -in edge-client.csr -CA /srv/lists/pullca.pem -CAkey pull2.key -CAcreateserial -out edge-client.pem -days 30 >/dev/null 2>&1; edge with
+export CF_ORIGIN_API=http://127.0.0.1:8098; $CF cloudflare connect --token-file /tmp/tok.good >/dev/null; : > /tmp/cfapi/calls
+t "with a token, lock switches Authenticated Origin Pulls on at Cloudflare itself" bash -c "$CF lock --yes > /tmp/l6.out 2>&1; grep -q 'PATCH /zones/z1/settings/tls_client_auth \"on\"' /tmp/cfapi/calls && grep -q 'Authenticated Origin Pulls is now on at Cloudflare' /tmp/l6.out && test -f $LOCK"
+: > /tmp/cfapi/calls
+t "a second lock finds it on and changes nothing at Cloudflare" bash -c "$CF lock --yes > /tmp/l7.out 2>&1; grep -q 'Authenticated Origin Pulls is on at Cloudflare' /tmp/l7.out && ! grep -q PATCH /tmp/cfapi/calls"
+echo "== bans at Cloudflare (API): the banned addresses get IP Access Rules"
+rulesnow() { python3 -c "import json; print(' '.join(sorted(r['configuration']['value'] for r in json.load(open('/tmp/cfapi/state.json')).get('rules', []))))"; }
+export -f rulesnow
+t "bans cloudflare needs the nginx bans first" bash -c "! $CF bans cloudflare on 2>&1 | grep -q 'first: cf-origin bans on' || true; ! $CF bans cloudflare on >/dev/null 2>&1"
+fail2ban-client set sshd banip 203.0.113.50 >/dev/null; fail2ban-client set sshd banip 2001:db8::77 >/dev/null; fail2ban-client set sshd banip 173.245.48.9 >/dev/null
+$CF bans on >/dev/null
+touch /tmp/cfapi/no-firewall
+t "a token without the permission: not switched on, and it says which permission to add" bash -c "! $CF bans cloudflare on > /tmp/bc0.out 2>&1; grep -q 'Firewall Services    Edit' /tmp/bc0.out && ! grep -q 'BLOCK_AT_CLOUDFLARE=yes' /etc/cf-origin/config"
+rm /tmp/cfapi/no-firewall
+t "bans cloudflare on: one rule per banned address, IPv6 too, never Cloudflare's own" bash -c "$CF bans cloudflare on > /tmp/bc1.out && grep -q '2 rules added' /tmp/bc1.out && [ \"\$(rulesnow)\" = '2001:db8::77 203.0.113.50' ]"
+fail2ban-client set sshd unbanip 173.245.48.9 >/dev/null
+python3 - <<'PY'
+import json
+s=json.load(open('/tmp/cfapi/state.json'))
+s['rules'].append({"id":"mine1","mode":"block","notes":"my own rule","configuration":{"target":"ip","value":"192.0.2.99"}})
+json.dump(s,open('/tmp/cfapi/state.json','w'))
+PY
+fail2ban-client set sshd banip 198.51.100.7 >/dev/null; fail2ban-client set sshd unbanip 203.0.113.50 >/dev/null
+t "the minute run follows a ban and an unban at Cloudflare, and leaves other people's rules alone" bash -c "$CF bans sync > /tmp/bc2.out; [ \"\$(rulesnow)\" = '192.0.2.99 198.51.100.7 2001:db8::77' ] || { cat /tmp/bc2.out; rulesnow; false; }"
+: > /tmp/cfapi/calls
+t "a run with nothing new makes no changing call" bash -c "$CF bans sync >/dev/null; ! grep -q 'POST\|DELETE' /tmp/cfapi/calls"
+t "status compares Cloudflare's rules with fail2ban" bash -c "$CF status | grep -q 'ok    shop.example: Cloudflare blocks the same 2 addresses'"
+t "bans off is refused while the rules are at Cloudflare" bash -c "! $CF bans off > /tmp/bc3.out 2>&1; grep -q 'First: cf-origin bans cloudflare off' /tmp/bc3.out"
+t "disconnect is refused too, so the rules cannot be orphaned" bash -c "! $CF cloudflare disconnect > /tmp/bc4.out 2>&1; grep -q 'First: cf-origin bans cloudflare off' /tmp/bc4.out && test -f /etc/cf-origin/cloudflare-token"
+t "bans cloudflare off removes its rules and only its rules" bash -c "$CF bans cloudflare off | grep -q '2 rules removed' && [ \"\$(rulesnow)\" = '192.0.2.99' ]"
+$CF bans cloudflare on >/dev/null
+t "(switched on again for the uninstall test)" bash -c "[ \"\$(rulesnow)\" = '192.0.2.99 198.51.100.7 2001:db8::77' ]"
+
+echo "== lock with a certificate that belongs to the zone alone (API)"
+export CF_ORIGIN_ZONE_SETTLE=1 CF_ORIGIN_ZONE_POLL=1 CF_ORIGIN_ZONE_TRIES=2
+cp /tmp/edge-client.pem /tmp/shared-client.pem; cp /tmp/edge-client.key /tmp/shared-client.key
+viaedge() { curl -sk -o /dev/null -w '%{http_code}' -H 'Host: shop.example' https://127.0.0.1:8443/; }
+export -f viaedge
+touch /tmp/cfapi/zone-stuck
+t "if Cloudflare keeps showing the shared certificate, nginx goes back to accepting both and nobody is turned away" bash -c "! $CF lock --zone-cert > /tmp/z0.out 2>&1; grep -q 'still showing its shared certificate' /tmp/z0.out && grep -q lock-bundle.pem $LOCK && sleep 2 && [ \"\$(viaedge)\" != 400 ] || { cat /tmp/z0.out; false; }"
+t "and direct visitors stay locked out meanwhile" bash -c '[ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve shop.example:443:127.0.0.1 https://shop.example/)" = 400 ]'
+rm /tmp/cfapi/zone-stuck; : > /tmp/cfapi/calls
+t "lock --zone-cert: own CA, the certificate uploaded earlier is used again, nginx trusts the own CA alone" bash -c "$CF lock --zone-cert > /tmp/z1.out 2>&1; grep -q 'uploaded earlier is in use' /tmp/z1.out && grep -q 'Locked with a certificate of your own' /tmp/z1.out && grep -q 'ssl_client_certificate /etc/ssl/cf-origin/zone-ca.pem;' $LOCK && ! grep -q 'POST /zones/z1/origin_tls_client_auth' /tmp/cfapi/calls || { cat /tmp/z1.out; false; }"
+t "the CA's key is for root only" bash -c '[ "$(stat -c %a /etc/ssl/cf-origin/zone-ca.key)" = 600 ]'
+t "through Cloudflare the site answers" bash -c '[ "$(viaedge)" != 400 ]'
+t "a request with the certificate Cloudflare shares between its customers is now refused" bash -c '[ "$(curl -sk -o /tmp/z2.out -w "%{http_code}" --cert /tmp/shared-client.pem --key /tmp/shared-client.key --resolve shop.example:443:127.0.0.1 https://shop.example/)" = 400 ] && grep -q "SSL certificate error" /tmp/z2.out'
+t "status: the stricter lock passes" bash -c "$CF status > /tmp/z3.out; grep -q 'ok    nginx trusts only this server.s own CA' /tmp/z3.out && grep -q 'ok    shop.example: the certificate Cloudflare shows is valid for 7[0-9][0-9] more days' /tmp/z3.out && grep -q 'RESULT: ok' /tmp/z3.out || { grep -v '  ok  ' /tmp/z3.out; false; }"
+t "the plain lock is refused over the stricter one" bash -c "! $CF lock --yes 2>&1 | grep -q 'stricter lock'; ! $CF lock --yes >/dev/null 2>&1"
+t "disconnect is refused while the lock needs the token" bash -c "$CF bans cloudflare off >/dev/null; ! $CF cloudflare disconnect > /tmp/z4.out 2>&1; grep -q 'First: cf-origin unlock' /tmp/z4.out; $CF bans cloudflare on >/dev/null"
+: > /tmp/cfapi/calls; : > /tmp/mail.txt
+t "a daily run with a certificate that is not near its end changes nothing" bash -c "$CF refresh --quiet; ! grep -q origin_tls_client_auth /tmp/cfapi/calls"
+t "lock --renew: new certificate up, in use, old one deleted, visitors still served, mail sent" bash -c "$CF lock --renew > /tmp/z5.out 2>&1; grep -q 'POST /zones/z1/origin_tls_client_auth' /tmp/cfapi/calls && grep -q 'DELETE /zones/z1/origin_tls_client_auth/zc' /tmp/cfapi/calls && sleep 1 && [ \"\$(viaedge)\" != 400 ] && grep -q 'client certificate renewed' /tmp/mail.txt || { cat /tmp/z5.out /tmp/cfapi/calls; false; }"
+: > /tmp/cfapi/calls
+t "unlock: lock off here, zone-level setting off and certificate deleted at Cloudflare" bash -c "$CF unlock > /tmp/z6.out 2>&1; test ! -e $LOCK && grep -q 'PUT /zones/z1/origin_tls_client_auth/settings' /tmp/cfapi/calls && grep -q 'DELETE /zones/z1/origin_tls_client_auth/zc' /tmp/cfapi/calls && test ! -e /var/lib/cf-origin/lock-zone.json || { cat /tmp/z6.out /tmp/cfapi/calls; false; }"
+cp /tmp/shared-client.pem /tmp/edge-client.pem; cp /tmp/shared-client.key /tmp/edge-client.key; nginx -s reload; sleep 1
+t "(locked again, both steps, for the uninstall test)" bash -c "$CF lock --yes >/dev/null 2>&1 && $CF lock --zone-cert > /tmp/z7.out 2>&1 && grep -q zone-ca.pem $LOCK || { cat /tmp/z7.out; false; }"
+: > /tmp/cfapi/calls
 echo "== uninstall (plain)"
 t "uninstall without a terminal is refused while a site is still proxied, and removes nothing" bash -c "! $CF uninstall > /tmp/un0.out 2>&1; grep -q 'Still behind Cloudflare.s proxy: shop.example' /tmp/un0.out && test -f /etc/nginx/conf.d/00-cf-origin-realip.conf && test -f /etc/cron.d/cf-origin"
-t "uninstall --yes" $CF uninstall --yes
+t "uninstall --yes" bash -c "$CF uninstall --yes > /tmp/un1.out 2>&1"
+sleep 2
+t "uninstall removes what it put at Cloudflare: the ban rules and the zone's certificate, not other people's rules" bash -c "[ \"\$(rulesnow)\" = '192.0.2.99' ] && grep -q 'PUT /zones/z1/origin_tls_client_auth/settings' /tmp/cfapi/calls && grep -q 'DELETE /zones/z1/origin_tls_client_auth/zc' /tmp/cfapi/calls || { cat /tmp/un1.out /tmp/cfapi/calls; false; }"
+rm -f /etc/cf-origin/cloudflare-token; unset CF_ORIGIN_API; fail2ban-client unban --all >/dev/null 2>&1
+t "uninstall takes the lock off too" bash -c '[ ! -e /etc/nginx/conf.d/00-cf-origin-lock.conf ] && [ "$(curl -sk -o /dev/null -w "%{http_code}" --resolve shop.example:443:127.0.0.1 https://shop.example/)" != 400 ]'
+rm -f /etc/nginx/conf.d/zz-edge.conf; nginx -s reload; unset CF_ORIGIN_EDGE
 t "nginx file gone, nginx fine" bash -c "[ ! -e $CONF ] && nginx -t"
 t "fail2ban no longer ignores Cloudflare" bash -c '! fail2ban-client get sshd ignoreip | grep -q "173.245.48.0/20"'
 t "its own fail2ban file is gone" test ! -e /etc/fail2ban/jail.d/zz-cf-origin.local

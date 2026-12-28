@@ -273,8 +273,14 @@ func cmdStatus() {
 
 	fmt.Println("upkeep:")
 	if cfg.Cron {
-		if lines := readLines(cronFile); len(lines) > 0 {
-			r.ok("cron: %s", lines[len(lines)-1])
+		line := ""
+		for _, l := range readLines(cronFile) {
+			if strings.Contains(l, " refresh") && !strings.HasPrefix(l, "#") {
+				line = l
+			}
+		}
+		if line != "" {
+			r.ok("cron: %s", line)
 		} else {
 			r.bad("cron is switched on in the settings but %s is missing: run cf-origin install --yes", cronFile)
 		}
@@ -357,11 +363,58 @@ func cmdStatus() {
 				continue
 			}
 			if days := int(time.Until(cert.NotAfter).Hours() / 24); days > 30 {
-				r.ok("%s: valid for %d more days", domain, days)
+				if exists(apiCertMark(domain)) {
+					r.ok("%s: valid for %d more days; cf-origin renews it through the API when under 30 are left", domain, days)
+				} else {
+					r.ok("%s: valid for %d more days", domain, days)
+				}
 			} else {
 				r.bad("%s: only %d days left", domain, days)
 			}
 			presentedCheck(r, domain, cert)
+		}
+	}
+
+	bansStatus(r, cfg)
+	lockStatus(r)
+
+	if token := apiToken(); token != "" {
+		fmt.Println("Cloudflare account (API):")
+		var v struct {
+			Status    string `json:"status"`
+			ExpiresOn string `json:"expires_on"`
+		}
+		if err := cfCall(token, "GET", "/user/tokens/verify", nil, &v); err != nil {
+			r.bad("the stored token does not work any more: %v", err)
+		} else if v.Status != "active" {
+			r.bad("Cloudflare says the stored token is %s", v.Status)
+		} else {
+			r.ok("the stored token is accepted")
+			if end, err := time.Parse(time.RFC3339, v.ExpiresOn); err == nil {
+				if left := int(time.Until(end).Hours() / 24); left < 30 {
+					r.warn("the token runs out in %d days (%s); certificates are no longer renewed then. Create a new one and run: cf-origin cloudflare connect", left, end.Format("2006-01-02"))
+				} else {
+					r.info("the token runs out on %s", end.Format("2006-01-02"))
+				}
+			}
+			zones, sites, _, err := serverZones(token)
+			if err != nil {
+				r.info("the zones could not be listed (%v)", err)
+			}
+			for _, z := range zones {
+				now, good, err := readPractice(token, z, practices[0])
+				switch {
+				case err != nil:
+					r.info("%s: the SSL mode could not be read", z.Name)
+				case good:
+					r.ok("%s: SSL mode %s", z.Name, now)
+				case now == "Full":
+					r.warn("%s: SSL mode Full; Cloudflare does not check this server's certificate. Recommended: Full (strict)", z.Name)
+				default:
+					r.bad("%s (%s): SSL mode %s: Cloudflare talks to this server unencrypted or not at all over TLS", z.Name, strings.Join(sites[z.ID], ", "), now)
+				}
+			}
+			r.info("all recommended settings: cf-origin cloudflare check")
 		}
 	}
 

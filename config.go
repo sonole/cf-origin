@@ -12,6 +12,8 @@ type config struct {
 	Fail2ban   string // auto | yes | no
 	Email      string
 	From       string // sender of the mail; empty: root@ this host
+	Bans       bool   // nginx denies the addresses fail2ban has banned
+	BansCF     bool   // and Cloudflare blocks them too, through the API
 	UpgradeURL string // empty: the releases on GitHub; else a URL of the program, {arch} is replaced
 }
 
@@ -42,6 +44,10 @@ func parseConfig(text string) config {
 			c.Email = v
 		case "NOTIFY_FROM":
 			c.From = v
+		case "BLOCK_BANNED":
+			c.Bans = v == "yes"
+		case "BLOCK_AT_CLOUDFLARE":
+			c.BansCF = v == "yes"
 		case "UPGRADE_URL":
 			if v != "" {
 				c.UpgradeURL = v
@@ -54,8 +60,8 @@ func parseConfig(text string) config {
 func (c config) text() string {
 	yn := map[bool]string{true: "yes", false: "no"}
 	return fmt.Sprintf("# cf-origin settings. Change them with `cf-origin install`, or edit and run `cf-origin install --yes`.\n"+
-		"CONFIG_VERSION=1\nCRON=%s\nCRON_SCHEDULE=%s\nFAIL2BAN=%s\nNOTIFY_EMAIL=%s\nNOTIFY_FROM=%s\nUPGRADE_URL=%s\n",
-		yn[c.Cron], c.Schedule, c.Fail2ban, c.Email, c.From, c.UpgradeURL)
+		"CONFIG_VERSION=1\nCRON=%s\nCRON_SCHEDULE=%s\nFAIL2BAN=%s\nNOTIFY_EMAIL=%s\nNOTIFY_FROM=%s\nBLOCK_BANNED=%s\nBLOCK_AT_CLOUDFLARE=%s\nUPGRADE_URL=%s\n",
+		yn[c.Cron], c.Schedule, c.Fail2ban, c.Email, c.From, yn[c.Bans], yn[c.BansCF], c.UpgradeURL)
 }
 
 func loadConfig() config {

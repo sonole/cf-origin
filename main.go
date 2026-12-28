@@ -34,6 +34,14 @@ func main() {
 		cmdStatus()
 	case "cert":
 		cmdCert(args)
+	case "cloudflare", "cf":
+		cmdCloudflare(args)
+	case "bans":
+		cmdBans(args)
+	case "lock":
+		cmdLock(args)
+	case "unlock":
+		cmdUnlock()
 	case "test-mail":
 		cmdTestMail()
 	case "migrate":
@@ -70,11 +78,35 @@ func helpText() string {
         Checks the installation, line by line. Exit status 0 only when nothing failed.
   cf-origin refresh [--quiet]
         Fetches Cloudflare's ranges, checks them, updates nginx and fail2ban. This is what cron runs.
+  cf-origin cloudflare connect | check | apply [--yes] [--dnssec] [--hsts] | disconnect
+        Optional: work with your Cloudflare account through an API token. connect tells which token to create
+        and stores it (root only). check compares the zone's settings with the recommended ones (SSL mode,
+        Always Use HTTPS, minimum TLS, TLS 1.3, HTTPS rewrites, DNSSEC, HSTS); without a token it explains
+        where to set them by hand. apply sets them, asking for each one.
+  cf-origin cert install --api [--domain NAME[,NAME...]] [--days N]
+        With a token: has Cloudflare issue the origin certificate (the key is made on this server) and installs
+        it, with nothing to paste. Such certificates are renewed by the cron run when under 30 days are left.
+  cf-origin cert renew [--force]       Renews those certificates now.
   cf-origin cert install [--domain NAME[,NAME...]] [--cert FILE --key FILE] [--force]
         Installs a Cloudflare origin certificate. Without --domain it lists the sites of the server to choose
         from (one certificate can serve several sites; each site holds one). Without files it tells where to
         create it in Cloudflare and waits for the private key and then the certificate to be pasted. Checks
         everything first, then installs (Plesk: stored and assigned). Refuses names that are not proxied.
+  cf-origin lock --zone-cert
+        The stricter lock, with a token: Cloudflare shows a certificate that belongs to your zone alone, and
+        nginx accepts nothing else. Builds on the plain lock; the certificate is renewed by the cron run.
+  cf-origin lock [--yes] | unlock
+        lock: nginx answers over HTTPS only to Cloudflare (Authenticated Origin Pulls), so nobody can go
+        around the proxy. Every site of the server must be proxied. It checks first, switches the setting on
+        at Cloudflare (with a token) or tells where to do it, and takes itself off again if visitors are
+        turned away. No token needed.
+  cf-origin bans cloudflare on | off
+        With a token, on top of "bans on": the banned addresses are also blocked at Cloudflare (IP Access
+        Rules), so they never reach this server. off removes those rules again.
+  cf-origin bans on | off | list | sync
+        Behind the proxy a fail2ban ban does not stop a web visitor: the packets come from Cloudflare. With
+        this on, nginx itself answers 403 to every address fail2ban has banned, and follows bans and unbans
+        within a minute. No token needed.
   cf-origin test-mail         Sends a test mail to the address in the settings and reports what the mail
                               system did with it.
   cf-origin upgrade [--check] [FILE|URL] [--force]
@@ -83,5 +115,5 @@ func helpText() string {
   cf-origin uninstall [--yes]         Takes out everything install and refresh put in.
   cf-origin version
 
-Files: ` + etcDir + `/config, ` + stateDir + `/, ` + logFile + `, ` + nginxConf + `, ` + cronFile + "\n"
+Files: ` + etcDir + `/config, ` + tokenFile + ` (only when connected), ` + stateDir + `/, ` + logFile + `, ` + nginxConf + `, ` + cronFile + "\n"
 }
