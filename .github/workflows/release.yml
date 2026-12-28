@@ -1,0 +1,25 @@
+# A tag vX.Y.Z that matches the VERSION file builds the two Linux programs, tests them, and publishes them with
+# their checksums. `cf-origin upgrade` and install.sh fetch from the latest release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: The tag is the version
+        run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - run: make check
+      - run: tests/run.sh
+      - run: make dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* install.sh --title "$GITHUB_REF_NAME" --generate-notes
