@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12"]
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "almalinux:9", "rockylinux:9"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-go@v6
@@ -30,3 +30,5 @@ jobs:
           cache: false   # no dependencies, so no go.sum to key a cache on
       - name: Tests in ${{ matrix.image }}
         run: tests/run.sh "${{ matrix.image }}"
+      - name: Tests in ${{ matrix.image }} with Apache and no nginx
+        run: tests/run.sh "${{ matrix.image }}" apache

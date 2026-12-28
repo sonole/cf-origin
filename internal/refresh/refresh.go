@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sonole/cf-origin/internal/apache"
 	"github.com/sonole/cf-origin/internal/cert"
 	"github.com/sonole/cf-origin/internal/cfranges"
 	"github.com/sonole/cf-origin/internal/config"
@@ -14,6 +15,7 @@ import (
 	"github.com/sonole/cf-origin/internal/mail"
 	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // failRefresh ends a refresh that cannot go on: log, mail, exit.
@@ -41,7 +43,16 @@ func Command(args []string) {
 	old := sys.ReadLines(sys.StateDir + "/ranges")
 	changed := false
 
-	if nginx.Present() {
+	if web.IsApache() {
+		ch, err := apache.Apply(ranges)
+		if err != nil {
+			failRefresh(cfg, err.Error())
+		}
+		if ch {
+			changed = true
+			sys.Note("Apache: %d ranges written to %s (mod_remoteip), tested and reloaded", len(ranges), sys.NginxConf)
+		}
+	} else if nginx.Present() {
 		ch, err := nginx.Apply(ranges)
 		if err != nil {
 			failRefresh(cfg, err.Error())
@@ -51,7 +62,7 @@ func Command(args []string) {
 			sys.Note("nginx: %d ranges written to %s, tested and reloaded", len(ranges), sys.NginxConf)
 		}
 	} else {
-		sys.Note("nginx: not installed here, nothing to do for it")
+		sys.Note("web server: neither nginx nor Apache is installed here, nothing to do for it")
 	}
 
 	if cfg.UseFail2ban() {

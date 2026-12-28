@@ -16,6 +16,12 @@
 * `lock --site NAME[,NAME...]`: the lock for some sites of a server, while the others stay open. On Plesk through the
   site's additional nginx directives; without a panel through one line you add to the server block.
   `--zone-cert` works on top of it.
+* Apache without nginx in front: the visitor's address through mod_remoteip (switched on if it is not, with the
+  log formats that wrote `%h` writing `%a`), the bans as `Require not ip`, the lock as `SSLVerifyClient require`,
+  and `cert install` naming Apache's two lines. Tested without a panel.
+* The Red Hat family: AlmaLinux 9 and Rocky Linux 9 pass the same tests as Debian and Ubuntu, with nginx and with
+  Apache (`httpd`, `/etc/httpd/conf.d`).
+* `status` no longer takes a logrotate that has never run (no state file yet) for a broken logrotate file.
 
 ## 0.1.0 (2026-12-28)
 

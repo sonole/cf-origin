@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 
@@ -20,14 +21,14 @@ import (
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/mail"
-	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 var (
-	ConfFile  = sys.Env("CF_ORIGIN_LOCK_CONF", "/etc/nginx/conf.d/00-cf-origin-lock.conf")
+	ConfFile  = sys.Env("CF_ORIGIN_LOCK_CONF", sys.WebConfDir()+"/00-cf-origin-lock.conf")
 	pullCA    = sys.CertDir + "/origin-pull-ca.pem"
 	pullCAURL = sys.Env("CF_ORIGIN_PULL_CA_URL", "https://developers.cloudflare.com/ssl/static/authenticated_origin_pull_ca.pem")
 	// edgeAddr: where to reach "the site through Cloudflare". Empty: wherever the name resolves to. The tests
@@ -42,7 +43,48 @@ func IsOn() bool { return sys.Exists(ConfFile) || len(PerSite()) > 0 }
 
 func lockText() string { return lockTextFor(pullCA) }
 
+// w puts the name of this server's web server into a message written for nginx.
+func w(s string) string {
+	if web.IsApache() {
+		return strings.ReplaceAll(strings.ReplaceAll(s, "nginx -t", "Apache's configuration test"), "nginx", "Apache")
+	}
+	return s
+}
+
+// usesCA: the lock's lines name this file as the CA whose certificates are accepted.
+func usesCA(text, caFile string) bool {
+	return strings.Contains(text, "ssl_client_certificate "+caFile+";") || strings.Contains(text, "SSLCACertificateFile "+caFile+"\n")
+}
+
+// directRefused: asked without Cloudflare's certificate, the web server turned the request away. nginx answers
+// 400 with a fixed sentence; Apache ends the TLS connection with an alert. how says which, for the report.
+func directRefused(status int, body string, err error) (refused bool, how string) {
+	if web.IsApache() {
+		if err != nil && strings.Contains(err.Error(), "remote error: tls:") {
+			return true, "TLS alert"
+		}
+		return false, ""
+	}
+	return err == nil && status == 400 && strings.Contains(body, noCertPhrase), "400"
+}
+
+// demands: the web server's configuration asks every client for a certificate.
+func demands(full string) bool {
+	if web.IsApache() {
+		return regexp.MustCompile(`(?im)^[ \t]*SSLVerifyClient[ \t]+require`).MatchString(full)
+	}
+	return strings.Contains(full, "ssl_verify_client on")
+}
+
 func lockTextFor(caFile string) string {
+	if web.IsApache() {
+		return "# Written by cf-origin lock. Only Cloudflare may talk to the sites of this server over HTTPS: Apache asks\n" +
+			"# every HTTPS client for Cloudflare's origin-pull certificate (Authenticated Origin Pulls).\n" +
+			"# Take it away with: cf-origin unlock\n" +
+			"SSLCACertificateFile " + caFile + "\n" +
+			"SSLVerifyClient require\n" +
+			"SSLVerifyDepth 2\n"
+	}
 	return "# Written by cf-origin lock. Only Cloudflare may talk to the sites of this server over HTTPS: nginx asks\n" +
 		"# every HTTPS client for Cloudflare's origin-pull certificate (Authenticated Origin Pulls).\n" +
 		"# Take it away with: cf-origin unlock\n" +
@@ -143,13 +185,13 @@ func removeLock() error {
 	}
 	os.Remove(ConfFile)
 	if _, ok := web.Test(); !ok {
-		return fmt.Errorf(w("the lock file is removed, but nginx -t fails now: look at it"))
+		return fmt.Errorf("%s", w("the lock file is removed, but nginx -t fails now: look at it"))
 	}
 	web.Reload()
 	// nginx takes a reload up a moment later: wait until a direct request is no longer turned away.
 	if len(names) > 0 {
 		for i := 0; i < 10; i++ {
-			if status, body, err := fetchSite(names[0], true); err != nil || !(status == 400 && strings.Contains(body, noCertPhrase)) {
+			if no, _ := directRefused(fetchSite(names[0], true)); !no {
 				break
 			}
 			time.Sleep(time.Second)
@@ -196,7 +238,7 @@ func Command(args []string) {
 			sys.Die("--zone-cert builds on the lock that is on: first cf-origin lock --site ..., then cf-origin lock --zone-cert")
 		}
 		if !web.Present() {
-			sys.Die(w("no nginx on this server"))
+			sys.Die("%s", w("no nginx on this server"))
 		}
 		sys.Lock()
 		cmdLockZone()
@@ -206,7 +248,7 @@ func Command(args []string) {
 		sys.Die("this server is locked with a certificate of its own already, which is the stricter lock. To go back to the plain one: cf-origin unlock, then cf-origin lock")
 	}
 	if !web.Present() {
-		sys.Die(w("no nginx on this server: cf-origin lock works through nginx"))
+		sys.Die("%s", w("no nginx on this server: cf-origin lock works through nginx"))
 	}
 	sys.Lock()
 	ranges := sys.ReadLines(sys.StateDir + "/ranges")
@@ -214,6 +256,9 @@ func Command(args []string) {
 		sys.Die("run `cf-origin install` first")
 	}
 	perSite := len(sites) > 0
+	if perSite && web.IsApache() {
+		sys.Die("the lock for single sites is built for nginx so far. With Apache the lock is for the whole server: cf-origin lock")
+	}
 	switch {
 	case perSite && sys.Exists(ConfFile):
 		sys.Die("the whole server is locked already, which covers every site. For a lock on some sites only: cf-origin unlock, then cf-origin lock --site ...")
@@ -269,8 +314,9 @@ func Command(args []string) {
 	}
 	current, _ := os.ReadFile(ConfFile)
 	currentInc, _ := os.ReadFile(SiteInc)
-	if full, _ := sys.Run("nginx", "-T"); strings.Contains(strings.ReplaceAll(strings.ReplaceAll(full, string(current), ""), string(currentInc), ""), "ssl_client_certificate") {
-		sys.Die(w("nginx already uses client certificates somewhere (ssl_client_certificate in its configuration); cf-origin will not put its own next to it"))
+	others := strings.ReplaceAll(strings.ReplaceAll(web.Dump(), string(current), ""), string(currentInc), "")
+	if (!web.IsApache() && strings.Contains(others, "ssl_client_certificate")) || (web.IsApache() && regexp.MustCompile(`(?im)^[ \t]*SSLVerifyClient[ \t]+(require|optional)`).MatchString(others)) {
+		sys.Die("%s already uses client certificates somewhere in its configuration; cf-origin will not put its own next to it", web.Name())
 	}
 
 	// 2. The sites must work through Cloudflare now, or the test afterwards would mean nothing.
@@ -396,11 +442,12 @@ func Command(args []string) {
 	}
 	for _, n := range direct {
 		status, body, err := fetchSite(n, true)
+		no, how := directRefused(status, body, err)
 		switch {
-		case err == nil && status == 400 && strings.Contains(body, noCertPhrase) && perSite:
-			fmt.Printf("  ok    %s, asked directly without Cloudflare's certificate: refused (%d)\n", n, status)
-		case err == nil && status == 400 && strings.Contains(body, noCertPhrase):
-			fmt.Printf("  ok    asked directly, without Cloudflare's certificate, this server refuses (%d)\n", status)
+		case no && perSite:
+			fmt.Printf("  ok    %s, asked directly without Cloudflare's certificate: refused (%s)\n", n, how)
+		case no:
+			fmt.Printf("  ok    asked directly, without Cloudflare's certificate, this server refuses (%s)\n", how)
 		default:
 			fmt.Printf("  warn  asked directly, this server still answered with status %d (%v): the lock is not doing its work for %s\n", status, err, n)
 		}
@@ -448,7 +495,7 @@ func Status(r *report.Report) {
 		return
 	}
 	r.Section("lock (only Cloudflare may use HTTPS here)")
-	full, _ := sys.Run("nginx", "-T")
+	full := web.Dump()
 	zoneMode := ZoneCertOn()
 	per := PerSite()
 	switch {
@@ -459,12 +506,12 @@ func Status(r *report.Report) {
 				not = append(not, s)
 			}
 		}
-		if len(not) > 0 || !strings.Contains(full, "ssl_verify_client on") {
+		if len(not) > 0 || !demands(full) {
 			r.Bad("the lock is meant for %s, but the server block of %s does not read %s", strings.Join(per, ", "), strings.Join(not, ", "), SiteInc)
 		} else {
 			r.Ok(w("nginx demands Cloudflare's certificate for %s only (%s); the other sites are open"), strings.Join(per, ", "), SiteInc)
 		}
-	case strings.Contains(full, "ssl_verify_client on") && (strings.Contains(full, pullCA) || strings.Contains(full, zoneCA) || strings.Contains(full, lockBundle)):
+	case demands(full) && (strings.Contains(full, pullCA) || strings.Contains(full, zoneCA) || strings.Contains(full, lockBundle)):
 		r.Ok(w("nginx demands Cloudflare's certificate (%s)"), ConfFile)
 	default:
 		r.Bad(w("%s exists but nginx does not read it"), ConfFile)
@@ -496,13 +543,14 @@ func Status(r *report.Report) {
 	}
 	for _, n := range direct {
 		status, body, err := fetchSite(n, true)
+		no, _ := directRefused(status, body, err)
 		switch {
-		case err == nil && status == 400 && strings.Contains(body, noCertPhrase) && len(per) > 0:
+		case no && len(per) > 0:
 			r.Ok("%s, asked directly without Cloudflare's certificate: refused", n)
-		case err == nil && status == 400 && strings.Contains(body, noCertPhrase):
+		case no:
 			r.Ok("asked directly, without Cloudflare's certificate, this server refuses")
 		default:
-			r.Bad("asked directly, this server answered with status %d for %s: the lock is not doing its work", status, n)
+			r.Bad("asked directly, this server answered with status %d for %s (%v): the lock is not doing its work", status, n, err)
 		}
 	}
 }
@@ -529,7 +577,7 @@ func RefreshPullCA(cfg config.Config) {
 	sys.WriteFile(pullCA, string(fresh), 0o644)
 	if _, ok := web.Test(); !ok {
 		sys.WriteFile(pullCA, string(old), 0o644)
-		sys.Logf(w("lock: nginx refused the new origin-pull CA, the old one stays"))
+		sys.Logf("%s", w("lock: nginx refused the new origin-pull CA, the old one stays"))
 		return
 	}
 	web.Reload()

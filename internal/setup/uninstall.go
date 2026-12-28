@@ -12,9 +12,9 @@ import (
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/fail2ban"
 	"github.com/sonole/cf-origin/internal/lock"
-	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 func Uninstall(args []string) {
@@ -82,15 +82,15 @@ func Uninstall(args []string) {
 	os.Remove(bans.ConfFile)
 	if lock.IsOn() {
 		lock.RemoveFiles()
-		fmt.Println("lock: taken off (nginx answers every HTTPS client again)")
+		fmt.Println("lock: taken off (" + web.Name() + " answers every HTTPS client again)")
 	}
 	if sys.Exists(sys.NginxConf) {
 		os.Remove(sys.NginxConf)
-		if _, ok := sys.Run("nginx", "-t"); ok {
-			nginx.Reload()
-			fmt.Printf("nginx: %s removed, reloaded\n", sys.NginxConf)
+		if _, ok := web.Test(); ok {
+			web.Reload()
+			fmt.Printf("%s: %s removed, reloaded\n", web.Name(), sys.NginxConf)
 		} else {
-			fmt.Printf("nginx: %s removed, but nginx -t fails now: look at it\n", sys.NginxConf)
+			fmt.Printf("%s: %s removed, but its configuration test fails now: look at it\n", web.Name(), sys.NginxConf)
 		}
 	}
 	if fail2ban.Running() {

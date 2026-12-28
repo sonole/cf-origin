@@ -6,11 +6,13 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sonole/cf-origin/internal/apache"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/cron"
 	"github.com/sonole/cf-origin/internal/fail2ban"
 	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // Migrate moves an installation of an older version to this version's layout. Safe to run again.
@@ -69,16 +71,19 @@ func Install(args []string) {
 
 	sys.Banner()
 	nginxV, f2b := "none", "none"
+	webLabel := "nginx"
 	if nginx.Present() {
 		v, _ := sys.Run("nginx", "-v")
 		nginxV = strings.TrimPrefix(v, "nginx version: ")
+	} else if web.IsApache() {
+		webLabel, nginxV = "web server", apache.Version()
 	}
 	if fail2ban.Running() {
 		f2b = "running"
 	}
-	fmt.Printf("cf-origin %s | system: %s | nginx: %s | fail2ban: %s\n", sys.Version, sys.Platform(), nginxV, f2b)
-	if !nginx.Present() && !fail2ban.Running() {
-		sys.Die("neither nginx nor fail2ban is here: there is nothing for cf-origin to set up")
+	fmt.Printf("cf-origin %s | system: %s | %s: %s | fail2ban: %s\n", sys.Version, sys.Platform(), webLabel, nginxV, f2b)
+	if !web.Present() && !fail2ban.Running() {
+		sys.Die("neither nginx, Apache nor fail2ban is here: there is nothing for cf-origin to set up")
 	}
 
 	if !yes {

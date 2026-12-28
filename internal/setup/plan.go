@@ -5,11 +5,13 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sonole/cf-origin/internal/apache"
 	"github.com/sonole/cf-origin/internal/cfranges"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/fail2ban"
 	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // Plan looks at the server and says what `install` would do. It changes nothing.
@@ -29,10 +31,26 @@ func Plan() {
 	}
 	fmt.Printf("Cloudflare's list: %d ranges (%d IPv4, %d IPv6), fetched and checked\n", len(ranges), n4, len(ranges)-n4)
 
-	fmt.Println("nginx:")
-	if !nginx.Present() {
+	if web.IsApache() {
+		fmt.Println("Apache (no nginx in front of it):")
+		if _, ok := apache.Test(); !ok {
+			fmt.Println("  PROBLEM: Apache's configuration test fails already now, before anything is changed; install would stop and put its file away again")
+		}
+		cur, err := os.ReadFile(sys.NginxConf)
+		switch {
+		case err != nil:
+			fmt.Printf("  would write %s (mod_remoteip: %d RemoteIPTrustedProxy lines, RemoteIPHeader CF-Connecting-IP; switched on if it is not), test, reload\n", sys.NginxConf, len(ranges))
+			fmt.Println("  the named log formats that write %h would write %a there, so that the logs name the visitor")
+		case string(cur) == apache.Text(ranges):
+			fmt.Printf("  %s is already as it should be: no change, no reload\n", sys.NginxConf)
+		default:
+			fmt.Printf("  would rewrite %s with the current ranges, test, reload\n", sys.NginxConf)
+		}
+	} else if !nginx.Present() {
+		fmt.Println("nginx:")
 		fmt.Println("  not installed: nothing would be done for it")
 	} else {
+		fmt.Println("nginx:")
 		v, _ := sys.Run("nginx", "-V")
 		if !strings.Contains(v, "--with-http_realip_module") {
 			fmt.Println("  PROBLEM: this nginx is built without the realip module; install would stop")

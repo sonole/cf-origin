@@ -4,7 +4,12 @@
 # /build holds two builds of the program: cf-origin (version 0.1.0) and cf-origin-newer (9.9.9).
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq >/dev/null && apt-get install -y -qq nginx fail2ban curl python3 openssl cron logrotate util-linux bsdutils >/dev/null 2>&1 || { echo "apt failed"; exit 1; }
+if command -v apt-get >/dev/null; then
+  apt-get update -qq >/dev/null && apt-get install -y -qq nginx fail2ban curl python3 openssl cron logrotate util-linux bsdutils >/dev/null 2>&1 || { echo "apt failed"; exit 1; }
+else # the Red Hat family: fail2ban comes from EPEL
+  { dnf -y -q install epel-release && dnf -y -q install nginx fail2ban-server python3 openssl cronie logrotate util-linux iproute procps-ng hostname diffutils findutils; } >/dev/null 2>&1 || { echo "dnf failed"; exit 1; }
+  touch /var/log/secure
+fi
 
 PASS=0; FAIL=0
 t() { # description, command...
@@ -55,7 +60,7 @@ t "the jails still ignore localhost" bash -c 'fail2ban-client get sshd ignoreip 
 t "cron line, daily" grep -q "refresh --quiet" /etc/cron.d/cf-origin
 t "logrotate file" test -f /etc/logrotate.d/cf-origin
 chgrp "$(getent group syslog adm | head -1 | cut -d: -f1)" /var/log; chmod 775 /var/log   # as on Ubuntu servers
-t "logrotate accepts it where /var/log is writable by a group" bash -c "! logrotate -d /etc/logrotate.d/cf-origin 2>&1 | grep -q 'error:'"
+t "logrotate accepts it where /var/log is writable by a group" bash -c "! logrotate -d /etc/logrotate.d/cf-origin 2>&1 | grep -v 'state file' | grep -q 'error:'"
 sed -i '/su root root/d' /etc/logrotate.d/cf-origin
 t "status notices a logrotate file that logrotate refuses" bash -c "$CF status | grep -q 'FAIL  logrotate would not rotate'"
 $CF install --yes >/dev/null 2>&1
@@ -172,7 +177,7 @@ t "status passes after the upgrade" $CF status
 install -m 755 /build/cf-origin $CF
 
 echo "== upgrade from a URL, with the checksum published next to it"
-ARCH=$(dpkg --print-architecture); mkdir -p /srv/lists/rel; cp /build/cf-origin-newer /srv/lists/rel/cf-origin-linux-$ARCH
+case "$(uname -m)" in aarch64|arm64) ARCH=arm64 ;; *) ARCH=amd64 ;; esac; mkdir -p /srv/lists/rel; cp /build/cf-origin-newer /srv/lists/rel/cf-origin-linux-$ARCH
 t "a download without a checksum is refused" not $CF upgrade "http://127.0.0.1:8099/rel/cf-origin-linux-{arch}"
 echo "0000000000000000000000000000000000000000000000000000000000000000  x" > /srv/lists/rel/cf-origin-linux-$ARCH.sha256
 t "a download with a wrong checksum is refused" not $CF upgrade "http://127.0.0.1:8099/rel/cf-origin-linux-{arch}"

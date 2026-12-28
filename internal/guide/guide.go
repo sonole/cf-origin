@@ -13,11 +13,11 @@ import (
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/fail2ban"
 	"github.com/sonole/cf-origin/internal/lock"
-	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/practices"
 	"github.com/sonole/cf-origin/internal/status"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // presented returns issuer and expiry of the certificate this server presents for a name, or "" when none.
@@ -50,7 +50,7 @@ func Command() {
 	sys.NeedRoot()
 	sys.Banner()
 	ranges := sys.ReadLines(sys.StateDir + "/ranges")
-	prepared := sys.Exists(sys.EtcDir+"/config") && len(ranges) > 0 && (!nginx.Present() || sys.Exists(sys.NginxConf))
+	prepared := sys.Exists(sys.EtcDir+"/config") && len(ranges) > 0 && (!web.Present() || sys.Exists(sys.NginxConf))
 	if prepared && config.Load().UseFail2ban() && fail2ban.Running() && len(fail2ban.Missing(ranges)) > 0 {
 		prepared = false
 	}
@@ -72,7 +72,7 @@ func Command() {
 
 	fmt.Printf("\n%s 1. Prepare this server\n", mark(prepared, "1"))
 	if prepared {
-		fmt.Println("       nginx takes the visitor's address from Cloudflare, fail2ban cannot ban Cloudflare.")
+		fmt.Println("       " + web.Name() + " takes the visitor's address from Cloudflare, fail2ban cannot ban Cloudflare.")
 	} else {
 		fmt.Println("       Run:  cf-origin install")
 		fmt.Println("       It is safe while no site is proxied, and must be done BEFORE the proxy is switched on:")
@@ -83,7 +83,7 @@ func Command() {
 	}
 
 	if len(sites) == 0 {
-		fmt.Println("\nNo sites were found on this server (Plesk's list, or the names nginx serves), so the next steps are general:")
+		fmt.Println("\nNo sites were found on this server (Plesk's list, or the names the web server serves), so the next steps are general:")
 		sites = []string{"example.com"}
 	}
 	var on, off []string
@@ -207,7 +207,7 @@ func Command() {
 		if per := lock.PerSite(); len(per) > 0 {
 			fmt.Printf("       Locked for %s: there nginx demands Cloudflare's certificate. The other sites are open.\n", strings.Join(per, ", "))
 		} else {
-			fmt.Println("       Locked: nginx demands Cloudflare's certificate (Authenticated Origin Pulls).")
+			fmt.Println("       Locked: " + web.Name() + " demands Cloudflare's certificate (Authenticated Origin Pulls).")
 		}
 	} else {
 		fmt.Println("       Until then anybody who knows the server's address can go around Cloudflare.")
@@ -222,11 +222,11 @@ func Command() {
 	if fail2ban.Running() {
 		fmt.Printf("\n%s 7. Make fail2ban's bans count for web visitors\n", mark(cfgNow.Bans, "7"))
 		if cfgNow.Bans {
-			fmt.Printf("       On: nginx answers 403 to the %d addresses fail2ban has banned now.\n", len(bans.InFile()))
+			fmt.Printf("       On: %s answers 403 to the %d addresses fail2ban has banned now.\n", web.Name(), len(bans.InFile()))
 		} else {
 			fmt.Println("       Behind the proxy the firewall sees Cloudflare, not the visitor, so a ban does not stop")
 			fmt.Println("       a web request. Run:  cf-origin bans on")
-			fmt.Println("       nginx then turns the banned addresses away itself and follows fail2ban within a minute.")
+			fmt.Println("       " + web.Name() + " then turns the banned addresses away itself and follows fail2ban within a minute.")
 		}
 	}
 

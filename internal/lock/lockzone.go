@@ -17,9 +17,9 @@ import (
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/config"
 	"github.com/sonole/cf-origin/internal/mail"
-	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 var (
@@ -51,7 +51,7 @@ func saveZoneState(s map[string]zoneCert) {
 // ZoneCertOn: nginx trusts only this server's own CA.
 func ZoneCertOn() bool {
 	b, _ := os.ReadFile(activeFile())
-	return strings.Contains(string(b), "ssl_client_certificate "+zoneCA+";")
+	return usesCA(string(b), zoneCA)
 }
 
 func serial() *big.Int {
@@ -284,7 +284,7 @@ func cmdLockZone() {
 		fmt.Printf("  ok    %s answers through Cloudflare with the zone's own certificate\n", n)
 	}
 	status, body, err := fetchSite(names[0], true)
-	if err == nil && status == 400 && strings.Contains(body, noCertPhrase) {
+	if no, _ := directRefused(status, body, err); no {
 		fmt.Println("  ok    asked directly, this server refuses")
 	}
 	os.Remove(lockBundle)

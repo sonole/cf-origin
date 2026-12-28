@@ -15,6 +15,7 @@ check:          ## formatting, vet and unit tests
 
 test: check     ## everything, including the tests in a container (needs Docker)
 	tests/run.sh
+	tests/run.sh debian:12 apache
 
 clean:
 	rm -rf build dist

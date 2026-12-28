@@ -12,7 +12,8 @@
 
 **Sets up a Linux web server to work correctly and safely behind Cloudflare's proxy, and keeps it that way.**
 
-One program, no dependencies. Works on Debian and Ubuntu with nginx, with or without Plesk. A Cloudflare API token is
+One program, no dependencies. Works on Debian, Ubuntu and the Red Hat family (AlmaLinux, Rocky Linux, RHEL) with nginx
+or Apache, with or without Plesk. A Cloudflare API token is
 optional: everything basic works without one.
 
 ## The problem
@@ -47,7 +48,7 @@ repeats the check every time you ask.
 | 🔄 | Cloudflare's address list refreshed by cron, with mail on failure or change | automatic | no |
 | ✅ | A self-check of the whole setup, line by line | `cf-origin status` | no |
 | 📜 | A Cloudflare origin certificate installed for "Full (strict)" | `cf-origin cert install` | no |
-| 🚫 | Addresses banned by fail2ban are refused by nginx | `cf-origin bans on` | no |
+| 🚫 | Addresses banned by fail2ban are refused by the web server | `cf-origin bans on` | no |
 | 🔒 | The server, or single sites of it, answer over HTTPS only to Cloudflare | `cf-origin lock` | no |
 | ⚙️ | Cloudflare settings checked against good practice, and set for you | `cf-origin cloudflare check` / `apply` | check: no, apply: yes |
 | 📜 | Origin certificates issued and renewed without pasting | `cf-origin cert install --api` | yes |
@@ -60,9 +61,9 @@ Every change is tested before it takes effect, and undone if the test fails. Eve
 
 | | Needed? | Notes |
 |---|---|---|
-| Linux, Debian or Ubuntu, amd64 or arm64 | **required** | tested on Ubuntu 22.04, 24.04 and Debian 12 |
-| root access | **required** | it writes nginx and fail2ban settings |
-| nginx in front of the sites | **required** | with or without Apache behind it; Apache without nginx is not supported yet |
+| Linux, amd64 or arm64 | **required** | Debian, Ubuntu, or the Red Hat family; tested on Ubuntu 22.04 and 24.04, Debian 12, AlmaLinux 9 and Rocky Linux 9 |
+| root access | **required** | it writes web server and fail2ban settings |
+| nginx, or Apache 2.4 | **required** | nginx in front of the sites (with or without Apache behind it), or Apache facing Cloudflare itself |
 | A Cloudflare account with the domain on it | **required** | the free plan is enough for everything here |
 | Plesk | optional | not needed. Where there is one, cf-origin works through Plesk's own commands and lists |
 | fail2ban | optional | without it, the fail2ban parts and `bans` are skipped |
@@ -146,6 +147,8 @@ of the server that has SPF and DKIM. `cf-origin test-mail` sends a test and repo
 
 * **nginx** takes the visitor's address from the `CF-Connecting-IP` header, and only for requests that really come
   from one of Cloudflare's ranges. Anybody else who sends that header is ignored; `status` proves it with a forged one.
+* **Apache without nginx in front** gets the same through `mod_remoteip`, which cf-origin switches on if it is not.
+  Its log formats that write `%h` are given `%a`, so that the logs, and fail2ban which reads them, name the visitor.
 * **fail2ban** trusts Cloudflare's ranges, so no jail can ban Cloudflare. On Plesk this goes through Plesk's own list
   of trusted addresses; elsewhere through one file in `jail.d`.
 * **The ranges are fetched from Cloudflare** and refreshed by cron, daily or weekly. A download that fails, is too
@@ -247,6 +250,9 @@ minute run adds and removes the rules. They carry the note `cf-origin ban (fail2
 touches a rule without exactly that note. `cf-origin bans cloudflare off` removes them. The token needs one more
 permission for this, "Firewall Services: Edit"; the command says so when it is missing.
 
+With Apache the list is a `Require not ip` line per address, joined to what each site already demands, so nothing a
+site has closed is opened by it.
+
 Limits: a ban takes up to a minute to arrive. A site whose own nginx settings contain `allow` or `deny` lines does not
 inherit nginx's list. At most 200 rules are changed per zone in one run.
 
@@ -291,6 +297,10 @@ During the change nginx accepts both certificates, so visitors are never turned 
 showing the new one, it stays that way and the command says so. The certificate at Cloudflare runs two years; the cron
 run replaces it when under 30 days are left and mails. `cf-origin lock --renew` does it now. `cf-origin unlock` removes
 the lock and the certificate at Cloudflare.
+
+**With Apache instead of nginx** the lock is `SSLVerifyClient require` with Cloudflare's CA for the whole server. A
+direct visitor then gets no HTTP answer at all: Apache ends the TLS connection. The lock for single sites is built
+for nginx so far.
 
 **Some sites only.** A server often carries sites that are behind Cloudflare next to sites that are not. The lock
 for the whole server would shut the second kind off, so it refuses. Lock the first kind alone:
@@ -384,6 +394,8 @@ then on the server would see Cloudflare's addresses again.
 | `/etc/nginx/conf.d/00-cf-origin-realip.conf` | visitor addresses; rewritten by a refresh that finds a change |
 | `/etc/nginx/conf.d/00-cf-origin-bans.conf` | the addresses nginx refuses, while `bans` is on |
 | `/etc/nginx/conf.d/00-cf-origin-lock.conf` | the lock, while it is on |
+| `/etc/nginx/cf-origin-lock-site.inc` | the lock for single sites, read only by their server blocks |
+| `/etc/apache2/conf-enabled/00-cf-origin-*.conf` (`/etc/httpd/conf.d/` on the Red Hat family) | the same three files where Apache faces Cloudflare itself |
 | `/etc/ssl/cf-origin/` | certificates and CAs: origin certificates on servers without a panel, Cloudflare's origin-pull CA, the server's own CA for `lock --zone-cert` (keys readable by root only) |
 | `/etc/fail2ban/jail.d/zz-cf-origin.local` | the fail2ban side, on servers without Plesk |
 
@@ -397,13 +409,18 @@ then on the server would see Cloudflare's addresses again.
 
 ## Supported and tested
 
-Debian and Ubuntu with nginx in front, with or without Apache behind it, with or without Plesk. Not yet: Apache without
-nginx, and RHEL-family systems.
+Debian, Ubuntu and the Red Hat family (AlmaLinux, Rocky Linux, RHEL), with nginx in front (with or without Apache
+behind it, with or without Plesk) or with Apache facing Cloudflare itself (tested without a panel).
 
-`tests/run.sh` runs more than 200 checks in Ubuntu 22.04, Ubuntu 24.04 and Debian 12 containers with a real nginx and
-fail2ban: install, refresh, every refusal, mail, upgrade, certificates, bans, both locks and uninstall. Cloudflare's API
-and edge, and the `plesk` command, are played by stand-ins in those tests. Besides that, the features have been run on a
-production Plesk server behind Cloudflare, except `cert install --api`.
+On the Red Hat family the tests ran in containers, where SELinux does not enforce. cf-origin writes only into the
+directories the web server and fail2ban already read their settings from, so the files get the labels of those
+directories; on a server with SELinux enforcing, run `cf-origin status` after the install and look at its result.
+
+`tests/run.sh` runs more than 250 checks in Ubuntu 22.04, Ubuntu 24.04, Debian 12, AlmaLinux 9 and Rocky Linux 9
+containers with a real nginx and fail2ban, and `tests/run.sh IMAGE apache` another 45 with a real Apache and no nginx:
+install, refresh, every refusal, mail, upgrade, certificates, bans, the locks and uninstall. Cloudflare's API and
+edge, and the `plesk` command, are played by stand-ins in those tests. Besides that, the nginx features have been run
+on a production Plesk server behind Cloudflare, except `cert install --api` and the lock for single sites.
 
 ## Development
 
@@ -422,7 +439,9 @@ internal/
   sys/             paths, running commands, files, log, terminal
   config/          the settings file
   cfranges/        Cloudflare's address ranges: fetch and check
-  nginx/           the real-ip file
+  nginx/  apache/  the real-ip file of each web server
+  web/             what both web servers are asked alike: test, reload, whole configuration
+  dnsq/  checks/   DNS questions; the checks beyond the installation
   fail2ban/        trusted ranges (Plesk or plain), reading the bans
   vhosts/          the sites of the server, and whether they are proxied
   cfapi/           the part of Cloudflare's API that is used, and the token

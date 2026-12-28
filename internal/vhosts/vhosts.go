@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/sonole/cf-origin/internal/apache"
 	"github.com/sonole/cf-origin/internal/cfranges"
 	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/sys"
@@ -54,6 +55,10 @@ func Sites() []string {
 		for _, l := range strings.Split(list, "\n") {
 			add(l)
 		}
+	} else if sys.Web() == "apache" {
+		for _, n := range apache.Names(false) {
+			add(n)
+		}
 	} else if nginx.Present() {
 		full, _ := sys.Run("nginx", "-T")
 		for _, m := range serverNameLine.FindAllStringSubmatch(full, -1) {
@@ -94,6 +99,9 @@ func Roots() map[string]string {
 			}
 		}
 		return out
+	}
+	if sys.Web() == "apache" {
+		return apache.Roots()
 	}
 	if !nginx.Present() {
 		return out

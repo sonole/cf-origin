@@ -17,10 +17,10 @@ import (
 	"github.com/sonole/cf-origin/internal/cfapi"
 	"github.com/sonole/cf-origin/internal/cfranges"
 	"github.com/sonole/cf-origin/internal/config"
-	"github.com/sonole/cf-origin/internal/nginx"
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 func Read(path string) (*x509.Certificate, error) {
@@ -443,7 +443,13 @@ It is not shown while you paste. cf-origin goes on by itself after the END line.
 				all = all && presentedIs("webmail."+domain, cert)
 			}
 		}
-		if all || time.Now().After(end) {
+		if all {
+			// A reloading web server lets its old workers answer for a moment longer: give them time to go,
+			// so that the check below is not answered by one of them.
+			time.Sleep(time.Second)
+			break
+		}
+		if time.Now().After(end) {
 			break
 		}
 		if !said && wait > 2*time.Second {
@@ -532,14 +538,19 @@ func installCert(domain string, cert *x509.Certificate, certPEM, keyPEM []byte) 
 	}
 	os.Chmod(dir+"/key.pem", 0o600)
 	// Where nginx already reads these two files, a reload is all it takes.
-	if full, _ := sys.Run("nginx", "-T"); nginx.Present() && strings.Contains(full, dir+"/cert.pem") {
-		if _, ok := sys.Run("nginx", "-t"); ok {
-			nginx.Reload()
+	if web.Present() && strings.Contains(web.Dump(), dir+"/cert.pem") {
+		if _, ok := web.Test(); ok {
+			web.Reload()
 			reloadedForCert = true
-			fmt.Println("  Stored, and nginx (which already reads these files) is reloaded.")
+			fmt.Printf("  Stored, and %s (which already reads these files) is reloaded.\n", web.Name())
 			return
 		}
-		fmt.Println("  Stored, but nginx -t fails now, so nginx was not reloaded: look at it.")
+		fmt.Printf("  Stored, but the configuration test of %s fails now, so it was not reloaded: look at it.\n", web.Name())
+		return
+	}
+	if web.IsApache() {
+		fmt.Println("  Stored. This server has no panel, so put these two lines into the site's <VirtualHost *:443> and reload Apache:")
+		fmt.Printf("    SSLCertificateFile    %s/cert.pem\n    SSLCertificateKeyFile %s/key.pem\n", dir, dir)
 		return
 	}
 	fmt.Println("  Stored. This server has no panel, so put these two lines into its server block and reload nginx:")

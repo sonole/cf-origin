@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sonole/cf-origin/internal/apache"
 	"github.com/sonole/cf-origin/internal/bans"
 	"github.com/sonole/cf-origin/internal/cert"
 	"github.com/sonole/cf-origin/internal/cfapi"
@@ -26,6 +28,7 @@ import (
 	"github.com/sonole/cf-origin/internal/report"
 	"github.com/sonole/cf-origin/internal/sys"
 	"github.com/sonole/cf-origin/internal/vhosts"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // AccessLogs finds the access logs of one web server that were written in the last day.
@@ -68,7 +71,7 @@ func FirstFields(lines []string) []string {
 
 // forgedHeaderTest sends a request that names a visitor of its own from a non-Cloudflare address and looks up
 // in the access log which address nginx wrote down for it.
-func forgedHeaderTest(r *report.Report) {
+func forgedHeaderTest(r *report.Report, kind string) {
 	const fake = "203.0.113.77"
 	token := fmt.Sprintf("cf-origin-probe-%d-%d", os.Getpid(), rand.Intn(1000000))
 	client := &http.Client{Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -88,10 +91,12 @@ func forgedHeaderTest(r *report.Report) {
 	}
 	time.Sleep(time.Second)
 	seen := map[string]bool{}
-	for _, f := range AccessLogs("nginx") {
+	for _, f := range AccessLogs(kind) {
 		for _, l := range sys.TailLines(f, 5000) {
 			if strings.Contains(l, token) {
-				if fs := strings.Fields(l); len(fs) > 0 {
+				if fs := strings.Fields(l); len(fs) > 1 && net.ParseIP(fs[0]) == nil && net.ParseIP(fs[1]) != nil {
+					seen[fs[1]] = true // a log format that puts the site's name first
+				} else if len(fs) > 0 {
 					seen[fs[0]] = true
 				}
 			}
@@ -103,9 +108,9 @@ func forgedHeaderTest(r *report.Report) {
 	}
 	switch {
 	case len(list) == 0:
-		r.Warn("forged-header test: the test request was not found in an nginx access log, so it proves nothing")
+		r.Warn("forged-header test: the test request was not found in an access log of %s, so it proves nothing", web.Name())
 	case seen[fake]:
-		r.Bad("forged-header test: nginx believed a CF-Connecting-IP header from a non-Cloudflare address")
+		r.Bad("forged-header test: %s believed a CF-Connecting-IP header from a non-Cloudflare address", web.Name())
 	default:
 		r.Ok("forged-header test: a CF-Connecting-IP header from a non-Cloudflare address is ignored (logged as %s)", strings.Join(list, " "))
 	}
@@ -169,8 +174,10 @@ func Command(args []string) {
 		r.Bad("Cloudflare's list differs from this server's: run cf-origin refresh")
 	}
 
-	r.Section("nginx")
-	if nginx.Present() {
+	if web.IsApache() {
+		r.Section("Apache (it faces Cloudflare itself, no nginx in front)")
+		apacheStatus(r, ranges)
+	} else if r.Section("nginx"); nginx.Present() {
 		if cur, err := os.ReadFile(sys.NginxConf); err != nil {
 			r.Bad("%s is not there: run cf-origin refresh", sys.NginxConf)
 		} else {
@@ -192,7 +199,7 @@ func Command(args []string) {
 				r.Bad("nginx -t fails")
 			}
 		}
-		forgedHeaderTest(r)
+		forgedHeaderTest(r, "nginx")
 	} else {
 		r.Info("not installed")
 	}
@@ -292,7 +299,8 @@ func Command(args []string) {
 		if sys.Have("logrotate") {
 			out, _ := sys.Run("logrotate", "-d", sys.LogrotateFile)
 			for _, l := range strings.Split(out, "\n") {
-				if strings.HasPrefix(strings.TrimSpace(l), "error:") {
+				// No state file yet only means that logrotate has never run on this machine: nothing about our file.
+				if strings.HasPrefix(strings.TrimSpace(l), "error:") && !strings.Contains(l, "state file") {
 					problem = strings.TrimSpace(l)
 					break
 				}
@@ -480,3 +488,41 @@ func mailResult(cfg config.Config, r *report.Report) {
 	mail.Notify(cfg, fmt.Sprintf("self-check: %d FAILED", len(now)), body)
 	os.Exit(1)
 }
+
+// apacheStatus is the part of the check about an Apache that faces Cloudflare itself.
+func apacheStatus(r *report.Report, ranges []string) {
+	n := len(ranges)
+	cur, err := os.ReadFile(sys.NginxConf)
+	if err != nil {
+		r.Bad("%s is not there: run cf-origin refresh", sys.NginxConf)
+		return
+	}
+	if string(cur) == apache.Text(ranges) {
+		r.Ok("%s holds the %d ranges", sys.NginxConf, n)
+	} else {
+		r.Bad("%s differs from the ranges on record: run cf-origin refresh", sys.NginxConf)
+	}
+	mods, _ := sys.Run(apache.Ctl(), "-M")
+	full := apache.Dump()
+	loaded := strings.Count(full, "RemoteIPTrustedProxy ")
+	switch {
+	case !strings.Contains(mods, "remoteip_module"):
+		r.Bad("Apache does not load mod_remoteip, so the file does nothing: run cf-origin refresh")
+	case loaded >= n && strings.Contains(full, "RemoteIPHeader CF-Connecting-IP"):
+		r.Ok("Apache reads it (mod_remoteip, %d RemoteIPTrustedProxy lines, RemoteIPHeader CF-Connecting-IP)", loaded)
+	default:
+		r.Bad("Apache does not read the file (%d RemoteIPTrustedProxy lines in its configuration)", loaded)
+	}
+	if _, ok := apache.Test(); ok {
+		r.Ok("Apache's configuration test passes")
+	} else {
+		r.Bad("Apache's configuration test fails")
+	}
+	if inlineHostFormat.MatchString(full) {
+		r.Warn("a CustomLog line writes its own format with %%h: that log names Cloudflare, not the visitor. Use %%a there")
+	}
+	forgedHeaderTest(r, "apache")
+}
+
+// inlineHostFormat: a CustomLog whose format is written out on the line itself and uses %h.
+var inlineHostFormat = regexp.MustCompile(`(?m)^[ \t]*CustomLog[ \t]+\S+[ \t]+"[^"\n]*%h`)

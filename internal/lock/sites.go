@@ -7,8 +7,8 @@ import (
 	"strings"
 
 	"github.com/sonole/cf-origin/internal/cfapi"
-	"github.com/sonole/cf-origin/internal/web"
 	"github.com/sonole/cf-origin/internal/sys"
+	"github.com/sonole/cf-origin/internal/web"
 )
 
 // The lock for some sites only. The whole-server lock is one file read by all of nginx; this one is a file that
