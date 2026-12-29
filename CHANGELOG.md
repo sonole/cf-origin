@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-29)
 
 * A server where `real_ip_header CF-Connecting-IP` was set by hand before: `install` no longer stops. That file is
   left as it is and cf-origin's own file brings the ranges only, kept current; `status` says who sets the header
