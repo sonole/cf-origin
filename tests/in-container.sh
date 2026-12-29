@@ -130,10 +130,25 @@ mv /srv/lists/v6.away /srv/lists/v6
 echo "real_ip_header X-Forwarded-For;" > /etc/nginx/conf.d/zz-other.conf   # a second one in the same place: nginx refuses
 t "nginx refusing the new file stops the refresh" not $CF refresh
 t "the old nginx file is back" cmp -s $CONF /tmp/conf.good
+t "and it says that the other file names another header, which is a different setup" bash -c "$CF refresh 2>&1 | grep -q 'zz-other.conf already sets real_ip_header X-Forwarded-For'"
 rm /etc/nginx/conf.d/zz-other.conf
 t "nginx still passes its test" nginx -t
 t "the next refresh goes through" $CF refresh
 t "status passes again" $CF status
+
+echo "== a server where real_ip_header CF-Connecting-IP was set by hand before"
+cp $CONF /tmp/conf.own; rm $CONF
+printf '# by hand\nset_real_ip_from 173.245.48.0/20;\nset_real_ip_from 203.0.113.0/24;\nreal_ip_header CF-Connecting-IP;\n' > /etc/nginx/conf.d/zz-byhand.conf; cp /etc/nginx/conf.d/zz-byhand.conf /tmp/byhand.keep
+t "the refresh goes through next to it and says so" bash -c "$CF refresh > /tmp/sh1.out 2>&1 && grep -q 'zz-byhand.conf already sets real_ip_header CF-Connecting-IP; it was left as it is' /tmp/sh1.out || { cat /tmp/sh1.out; false; }"
+t "the file of cf-origin brings the ranges without the header line, and names the other file" bash -c "! grep -q '^real_ip_header' $CONF && [ \$(grep -c '^set_real_ip_from' $CONF) = \$(grep -c . /var/lib/cf-origin/ranges) ] && grep -q '^# because this file already sets it: /etc/nginx/conf.d/zz-byhand.conf' $CONF"
+t "the file made by hand is untouched and nginx passes its test" bash -c "cmp -s /etc/nginx/conf.d/zz-byhand.conf /tmp/byhand.keep && nginx -t"
+t "the visitor's address is still taken from the header, from Cloudflare only" bash -c "$CF status > /tmp/sh2.out; grep -q 'ok    forged-header test' /tmp/sh2.out && grep -q 'ok    nginx reads it' /tmp/sh2.out"
+t "status says who sets the header, and warns of the range Cloudflare does not list" bash -c "grep -q 'real_ip_header CF-Connecting-IP is set by /etc/nginx/conf.d/zz-byhand.conf' /tmp/sh2.out && grep -q 'warn  that file also trusts 1 range(s) Cloudflare does not list now (203.0.113.0/24)' /tmp/sh2.out && ! grep -q FAIL /tmp/sh2.out || { grep -v '  ok  ' /tmp/sh2.out; false; }"
+t "a second refresh changes nothing" bash -c "cp $CONF /tmp/sh.conf; $CF refresh >/dev/null 2>&1; cmp -s $CONF /tmp/sh.conf"
+t "the plan says the file is as it should be" bash -c "$CF plan 2>/dev/null | grep -q 'is already as it should be'"
+rm /etc/nginx/conf.d/zz-byhand.conf
+t "once the file made by hand is gone, the next refresh brings the header line itself" bash -c "$CF refresh >/dev/null 2>&1; grep -q '^real_ip_header CF-Connecting-IP;' $CONF && nginx -t 2>/dev/null && cmp -s $CONF /tmp/conf.own"
+t "status passes without a warning about it" bash -c "$CF status > /tmp/sh3.out; ! grep -q 'is set by\|that file also trusts' /tmp/sh3.out && ! grep -q FAIL /tmp/sh3.out"
 
 echo "== status as JSON, and the daily self-check by mail"
 t "the cron file holds the daily self-check" grep -q ' 5 \* \* \* root .* status --mail' /etc/cron.d/cf-origin
@@ -294,6 +309,8 @@ t "status reports the SSL mode as a failure" bash -c "! $CF status > /tmp/c3s.ou
 t "guide reads the SSL mode and makes step 2 the next one" bash -c "$CF guide > /tmp/c3g.out; grep -q 'NEXT\] 2. In Cloudflare' /tmp/c3g.out && grep -q 'SSL mode: Flexible' /tmp/c3g.out"
 t "apply without a terminal and without --yes is refused" not $CF cloudflare apply
 : > /tmp/cfapi/calls
+t "a zone that also sends visitors to another server: check names them" bash -c "CF_ORIGIN_OWN_ADDRESSES=203.0.113.5 $CF cloudflare check 2>&1 | grep -q 'this zone also sends visitors to other servers: shop.example (173.245.48.10)'"
+t "there apply --yes alone sets nothing, and says how to decide for the zone" bash -c ": > /tmp/cfapi/calls; CF_ORIGIN_OWN_ADDRESSES=203.0.113.5 $CF cloudflare apply --yes > /tmp/c4o.out 2>&1; grep -q 'left as it is: the zone also serves other servers.*--yes --domain shop.example' /tmp/c4o.out && ! grep -q PATCH /tmp/cfapi/calls || { cat /tmp/c4o.out; false; }"
 t "apply --yes sets the safe ones" bash -c "$CF cloudflare apply --yes > /tmp/c4.out; grep -q 'PATCH /zones/z1/settings/ssl \"strict\"' /tmp/cfapi/calls && grep -q 'settings/min_tls_version \"1.2\"' /tmp/cfapi/calls && grep -q 'settings/always_use_https \"on\"' /tmp/cfapi/calls && grep -q 'settings/tls_1_3 \"on\"' /tmp/cfapi/calls"
 t "apply --yes leaves DNSSEC and HSTS alone, and says so" bash -c "! grep -q 'dnssec\|security_header' /tmp/cfapi/calls && grep -q 'name it with --dnssec' /tmp/c4.out && grep -q 'name it with --hsts' /tmp/c4.out"
 t "apply does not touch what is already as recommended" bash -c "! grep -q automatic_https_rewrites /tmp/cfapi/calls"

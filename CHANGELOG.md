@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.1 (unreleased)
+
+* A server where `real_ip_header CF-Connecting-IP` was set by hand before: `install` no longer stops. That file is
+  left as it is and cf-origin's own file brings the ranges only, kept current; `status` says who sets the header
+  and warns when the older file still trusts a range Cloudflare no longer lists. Another header there
+  (`X-Forwarded-For`...) is still refused, with the reason.
+* `cloudflare check` and `apply` say when a zone also sends visitors to other servers than this one, because what
+  is set holds for the whole zone. `apply --yes` alone then sets nothing for that zone: name it with `--domain`.
+
 ## 0.2.0 (2026-12-29)
 
 * `status --json`: the whole check as JSON, for a monitoring system.

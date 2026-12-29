@@ -62,13 +62,13 @@ func Plan() {
 		switch {
 		case err != nil:
 			fmt.Printf("  would write %s (%d set_real_ip_from lines, real_ip_header CF-Connecting-IP), run nginx -t, reload\n", sys.NginxConf, len(ranges))
-		case string(cur) == nginx.Text(ranges):
+		case string(cur) == nginx.Text(ranges) || string(cur) == func() string { t, _ := nginx.Current(ranges); return t }():
 			fmt.Printf("  %s is already as it should be: no change, no reload\n", sys.NginxConf)
 		default:
 			fmt.Printf("  would rewrite %s with the current ranges, run nginx -t, reload\n", sys.NginxConf)
 		}
 		if others := nginx.OtherRealIPFiles(); len(others) > 0 {
-			fmt.Printf("  NOTE: other files set real_ip_header: %s. If one of them is in the same place (http), nginx will refuse ours and install will stop without a change\n", strings.Join(others, " "))
+			fmt.Printf("  NOTE: other files set real_ip_header: %s. They are left as they are. If one of them sets it for the whole of nginx and names CF-Connecting-IP, ours brings the ranges only; if it names another header, install stops without a change\n", strings.Join(others, " "))
 		}
 	}
 

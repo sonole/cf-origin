@@ -147,6 +147,10 @@ of the server that has SPF and DKIM. `cf-origin test-mail` sends a test and repo
 
 * **nginx** takes the visitor's address from the `CF-Connecting-IP` header, and only for requests that really come
   from one of Cloudflare's ranges. Anybody else who sends that header is ignored; `status` proves it with a forged one.
+* **If nginx already has `real_ip_header CF-Connecting-IP`** from a file somebody wrote by hand, that file is left
+  alone: cf-origin's own file then brings only the ranges, kept current, next to it. `status` says so, and warns if
+  the older file still trusts a range Cloudflare no longer lists. Another header there (say `X-Forwarded-For`) is a
+  different setup, and `install` stops with the reason.
 * **Apache without nginx in front** gets the same through `mod_remoteip`, which cf-origin switches on if it is not.
   Its log formats that write `%h` are given `%a`, so that the logs, and fail2ban which reads them, name the visitor.
 * **fail2ban** trusts Cloudflare's ranges, so no jail can ban Cloudflare. On Plesk this goes through Plesk's own list
@@ -364,6 +368,11 @@ cf-origin works on every site of the server at once where that is harmless, and 
 | `bans cloudflare on` | every zone the token sees | `bans cloudflare on --domain NAME[,NAME...]`; kept in the settings, and this server's rules leave the other zones. |
 | `cloudflare check` / `apply` | every zone the token sees | `--domain NAME[,NAME...]`. With a terminal `apply` also asks for each setting of each zone. |
 | `status`, `guide` | every site | `install --ignore NAME[,NAME...]` leaves sites out of the checks and the guide (`--ignore none` takes it back). |
+
+A zone often holds more than this server: names that Cloudflare sends to another machine. Settings such as the SSL
+mode or the minimum TLS version hold for the whole zone, so `cloudflare check` and `apply` name those other servers,
+and `apply --yes` alone leaves such a zone as it is; say `--yes --domain ZONE` to decide for it too. (This needs the
+server's own public address; behind NAT, give it with `CF_ORIGIN_OWN_ADDRESSES`.)
 
 `--ignore` is about what cf-origin looks at, not about what the web server does: the lock for the whole server still
 insists that an ignored site is behind the proxy, because it would close that site too.

@@ -184,8 +184,15 @@ func Command(args []string) {
 		if cur, err := os.ReadFile(sys.NginxConf); err != nil {
 			r.Bad("%s is not there: run cf-origin refresh", sys.NginxConf)
 		} else {
-			if string(cur) == nginx.Text(ranges) {
+			want, shared := nginx.Current(ranges)
+			if string(cur) == want {
 				r.Ok("%s holds the %d ranges", sys.NginxConf, n)
+				if len(shared) > 0 {
+					r.Info("real_ip_header CF-Connecting-IP is set by %s, which was there before; cf-origin leaves that file alone and brings the ranges", strings.Join(shared, " "))
+					if stale := nginx.StaleRanges(shared, ranges); len(stale) > 0 {
+						r.Warn("that file also trusts %d range(s) Cloudflare does not list now (%s): whoever holds such an address could name any visitor address. Its set_real_ip_from lines are no longer needed and can be removed", len(stale), strings.Join(stale, ", "))
+					}
+				}
 			} else {
 				r.Bad("%s differs from the ranges on record: run cf-origin refresh", sys.NginxConf)
 			}

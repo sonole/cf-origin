@@ -382,7 +382,7 @@ func cfConnect(args []string) {
 // cfCheck prints the settings of each zone against the recommendations. Without a token it explains them.
 // With fix set, it calls fix for every setting that is not as recommended.
 // only: the domains whose zones are looked at (none named: every zone of the server's sites).
-func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, sites []string, now string)) bool {
+func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, sites []string, now string, others []string)) bool {
 	token := cfapi.Token()
 	if token == "" {
 		fmt.Println("cf-origin is not connected to Cloudflare, so it cannot look for you. What to look at in the dashboard")
@@ -414,6 +414,10 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 	}
 	for _, z := range zones {
 		fmt.Printf("zone %s (sites here: %s):\n", z.Name, strings.Join(sites[z.ID], ", "))
+		others := cfapi.OtherOrigins(token, z)
+		if len(others) > 0 {
+			r.Info("this zone also sends visitors to other servers: %s. What is set below holds for the whole zone, so for them too", strings.Join(others, ", "))
+		}
 		for _, p := range All {
 			now, good, err := Read(token, z, p)
 			switch {
@@ -433,7 +437,7 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 					showDS(token, z)
 				}
 				if fix != nil {
-					fix(z, p, sites[z.ID], now)
+					fix(z, p, sites[z.ID], now, others)
 				}
 			}
 		}
@@ -480,9 +484,14 @@ func cfApply(args []string) {
 		ask = &sys.Asker{In: bufio.NewReader(tty)}
 	}
 	changed, failed := 0, 0
-	cfCheck(true, only, func(z *cfapi.Zone, p practice, sites []string, now string) {
+	cfCheck(true, only, func(z *cfapi.Zone, p practice, sites []string, now string, others []string) {
 		if p.care != "" {
 			fmt.Println("        Take care: " + p.care)
+		}
+		// Unasked, nothing is set for a zone that also serves other machines: the setting would reach them.
+		if ask == nil && len(others) > 0 && len(only) == 0 {
+			fmt.Printf("        left as it is: the zone also serves other servers, and --yes alone does not decide for them. To set it there too: --yes --domain %s\n", z.Name)
+			return
 		}
 		do := false
 		switch {

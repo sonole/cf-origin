@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -180,4 +182,83 @@ func ZoneNames(zones []*Zone) string {
 		n = append(n, z.Name)
 	}
 	return strings.Join(n, ", ")
+}
+
+// OwnAddresses are the public addresses of this server (CF_ORIGIN_OWN_ADDRESSES names them for a server that
+// sits behind another address). Empty: it cannot be told from here.
+func OwnAddresses() map[string]bool {
+	own := map[string]bool{}
+	for _, a := range sys.LocalAddresses() {
+		if ip := net.ParseIP(a); ip != nil && !ip.IsLoopback() && !ip.IsPrivate() && !ip.IsLinkLocalUnicast() {
+			own[ip.String()] = true
+		}
+	}
+	for _, a := range strings.Split(os.Getenv("CF_ORIGIN_OWN_ADDRESSES"), ",") {
+		if ip := net.ParseIP(strings.TrimSpace(a)); ip != nil {
+			own[ip.String()] = true
+		}
+	}
+	return own
+}
+
+// OtherOrigins lists the proxied names of a zone that Cloudflare sends to another server than this one, as
+// "name (where)". What is set for a zone holds for them too. nil when this server's own address is not known.
+func OtherOrigins(token string, z *Zone) []string {
+	own := OwnAddresses()
+	if len(own) == 0 {
+		return nil
+	}
+	type rec struct {
+		Name    string `json:"name"`
+		Type    string `json:"type"`
+		Content string `json:"content"`
+		Proxied bool   `json:"proxied"`
+	}
+	var all []rec
+	for page := 1; page <= 50; page++ {
+		var recs []rec
+		if err := Call(token, "GET", fmt.Sprintf("/zones/%s/dns_records?per_page=100&page=%d", z.ID, page), nil, &recs); err != nil {
+			return nil
+		}
+		if len(recs) == 0 {
+			break
+		}
+		all = append(all, recs...)
+	}
+	target := map[string][]rec{}
+	for _, r := range all {
+		if r.Type == "A" || r.Type == "AAAA" || r.Type == "CNAME" {
+			n := strings.ToLower(r.Name)
+			target[n] = append(target[n], r)
+		}
+	}
+	// here: does the name end at this server, following CNAMEs inside the zone
+	var here func(name string, depth int) bool
+	here = func(name string, depth int) bool {
+		if depth > 8 {
+			return false
+		}
+		for _, r := range target[strings.ToLower(strings.TrimSuffix(name, "."))] {
+			if r.Type == "CNAME" {
+				if here(r.Content, depth+1) {
+					return true
+				}
+			} else if ip := net.ParseIP(r.Content); ip != nil && own[ip.String()] {
+				return true
+			}
+		}
+		return false
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range all {
+		n := strings.ToLower(r.Name)
+		if !r.Proxied || seen[n] || (r.Type != "A" && r.Type != "AAAA" && r.Type != "CNAME") || here(n, 0) {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n+" ("+r.Content+")")
+	}
+	sort.Strings(out)
+	return out
 }
