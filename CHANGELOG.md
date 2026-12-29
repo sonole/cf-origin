@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-29)
 
 * `status --json`: the whole check as JSON, for a monitoring system.
 * A daily self-check from cron (`status --mail`) that mails when a check starts to fail, and once when all pass
