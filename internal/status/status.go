@@ -454,13 +454,13 @@ func Command(args []string) {
 	fmt.Println()
 	if r.Failed == 0 {
 		if r.Warned > 0 {
-			fmt.Printf("RESULT: ok, %d warnings\n", r.Warned)
+			fmt.Printf("RESULT: ok, %s\n", count(r.Warned, "warning"))
 		} else {
 			fmt.Println("RESULT: ok")
 		}
 		return
 	}
-	fmt.Printf("RESULT: %d checks FAILED, %d warnings\n", r.Failed, r.Warned)
+	fmt.Printf("RESULT: %s FAILED, %s\n", count(r.Failed, "check"), count(r.Warned, "warning"))
 	os.Exit(1)
 }
 
@@ -529,3 +529,11 @@ func apacheStatus(r *report.Report, ranges []string) {
 
 // inlineHostFormat: a CustomLog whose format is written out on the line itself and uses %h.
 var inlineHostFormat = regexp.MustCompile(`(?m)^[ \t]*CustomLog[ \t]+\S+[ \t]+"[^"\n]*%h`)
+
+// count writes a number with its noun: 1 warning, 2 warnings.
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
