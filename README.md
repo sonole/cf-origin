@@ -136,6 +136,13 @@ Without a terminal (a provisioning script, plain `ssh host command`), answer wit
 curl -fsSL https://github.com/sonole/cf-origin/releases/latest/download/install.sh | sh -s -- --yes --daily --email ops@example.org
 ```
 
+**To look before anything is installed**, add `--look`: the program is fetched and checked as above, shows what
+`install` would do on this server and where the server stands, and is thrown away again. Nothing is changed.
+
+```sh
+curl -fsSL https://github.com/sonole/cf-origin/releases/latest/download/install.sh | sh -s -- --look
+```
+
 Running `cf-origin install` again is how settings are changed. `cf-origin plan` shows what it would do without changing
 anything.
 

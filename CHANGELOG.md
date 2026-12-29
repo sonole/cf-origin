@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.2 (2026-12-29)
+
+* `install.sh --look`: fetches and checks the program, shows what `install` would do and where the server stands,
+  and installs nothing.
+
 ## 0.2.1 (2026-12-29)
 
 * A server where `real_ip_header CF-Connecting-IP` was set by hand before: `install` no longer stops. That file is
