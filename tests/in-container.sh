@@ -407,6 +407,10 @@ $CF unlock >/dev/null; INC=/etc/nginx/cf-origin-lock-site.inc
 printf 'server { listen 443 ssl; server_name open.example; ssl_certificate /tmp/good.pem; ssl_certificate_key /tmp/good.key; location / { return 200 "open"; } }\n' > /etc/nginx/conf.d/open.conf; nginx -s reload; sleep 1
 code() { curl -sk -o /dev/null -w '%{http_code}' --resolve "$1:443:127.0.0.1" ${2:+-H "Host: $2"} "https://$1/"; }; export -f code
 t "the whole-server lock is refused with a site off the proxy, and names the way for single sites" bash -c "! $CF lock --yes > /tmp/s0.out 2>&1; grep -q 'open.example is NOT behind' /tmp/s0.out && grep -q 'cf-origin lock --site' /tmp/s0.out && test ! -e $LOCK"
+t "install --ignore: the site is left out of the checks, and status says so" bash -c "$CF install --yes --ignore open.example >/dev/null 2>&1; $CF status > /tmp/i1.out; grep -q 'left alone at your word.*open.example' /tmp/i1.out && [ \$(grep -c 'open.example' /tmp/i1.out) = 1 ] && grep -q '^IGNORE_SITES=open.example' /etc/cf-origin/config || { grep -n open.example /tmp/i1.out; false; }"
+t "the guide no longer waits for it" bash -c "! $CF guide | grep -q 'open.example'"
+t "the lock for the whole server still refuses because of it: it would close that site too" bash -c "! $CF lock --yes > /tmp/i2.out 2>&1; grep -q 'open.example is NOT behind' /tmp/i2.out && test ! -e $LOCK"
+t "another install keeps the choice, and --ignore none takes it back" bash -c "$CF install --yes >/dev/null 2>&1; grep -q '^IGNORE_SITES=open.example' /etc/cf-origin/config && $CF install --yes --ignore none >/dev/null 2>&1 && grep -q '^IGNORE_SITES=\$' /etc/cf-origin/config && $CF guide | grep -q 'open.example'"
 t "--site with a name that is no site of the server is refused" bash -c "! $CF lock --yes --site nosuch.example 2>&1 | grep -q 'is not a site of this server' || true; ! $CF lock --yes --site nosuch.example >/dev/null 2>&1"
 t "--site with a site off the proxy is refused" bash -c "! $CF lock --yes --site open.example > /tmp/s1.out 2>&1; grep -q 'would stop working for visitors' /tmp/s1.out"
 t "without a panel it names the one line to add, leaves an empty file for it, and locks nothing yet" bash -c "! $CF lock --yes --site shop.example > /tmp/s2.out 2>&1; grep -q 'include $INC;' /tmp/s2.out && test -f $INC && ! grep -q ssl_verify_client $INC && [ \"\$(code shop.example)\" != 400 ] || { cat /tmp/s2.out; false; }"
@@ -434,6 +438,8 @@ $CF bans on >/dev/null
 touch /tmp/cfapi/no-firewall
 t "a token without the permission: not switched on, and it says which permission to add" bash -c "! $CF bans cloudflare on > /tmp/bc0.out 2>&1; grep -q 'Firewall Services    Edit' /tmp/bc0.out && ! grep -q 'BLOCK_AT_CLOUDFLARE=yes' /etc/cf-origin/config"
 rm /tmp/cfapi/no-firewall
+t "cloudflare check --domain: a name with no zone here is refused, a site's name finds its zone" bash -c "! $CF cloudflare check --domain other.example > /tmp/d0.out 2>&1; grep -q 'no zone of this server.s sites for other.example' /tmp/d0.out && $CF cloudflare check --domain www.shop.example 2>&1 | grep -q '^zone shop.example'"
+t "bans cloudflare on --domain with a name that has no zone here is refused" bash -c "! $CF bans cloudflare on --domain other.example > /tmp/d1.out 2>&1; grep -q 'no zone of this server.s sites for other.example' /tmp/d1.out && ! grep -q '^BLOCK_AT_CLOUDFLARE=yes' /etc/cf-origin/config"
 t "bans cloudflare on: one rule per banned address, IPv6 too, never Cloudflare's own" bash -c "$CF bans cloudflare on > /tmp/bc1.out && grep -q '2 rules added' /tmp/bc1.out && [ \"\$(rulesnow)\" = '2001:db8::77 203.0.113.50' ]"
 fail2ban-client set sshd unbanip 173.245.48.9 >/dev/null
 python3 - <<'PY'
@@ -447,6 +453,8 @@ t "the minute run follows a ban and an unban at Cloudflare, and leaves other peo
 : > /tmp/cfapi/calls
 t "a run with nothing new makes no changing call" bash -c "$CF bans sync >/dev/null; ! grep -q 'POST\|DELETE' /tmp/cfapi/calls"
 t "status compares Cloudflare's rules with fail2ban" bash -c "$CF status | grep -q 'ok    shop.example: Cloudflare blocks the same 2 addresses'"
+t "bans cloudflare on --domain: kept in the settings, said, and the rules stay as they are" bash -c "before=\$(rulesnow); $CF bans cloudflare on --domain www.shop.example > /tmp/d2.out && grep -q 'Where: only shop.example' /tmp/d2.out && grep -q '^BLOCK_AT_CLOUDFLARE_DOMAINS=www.shop.example' /etc/cf-origin/config && $CF bans sync --quiet && [ \"\$(rulesnow)\" = \"\$before\" ]"
+t "without --domain it is every zone again" bash -c "$CF bans cloudflare on | grep -q 'Where: every zone' && grep -q '^BLOCK_AT_CLOUDFLARE_DOMAINS=\$' /etc/cf-origin/config"
 t "bans off is refused while the rules are at Cloudflare" bash -c "! $CF bans off > /tmp/bc3.out 2>&1; grep -q 'First: cf-origin bans cloudflare off' /tmp/bc3.out"
 t "disconnect is refused too, so the rules cannot be orphaned" bash -c "! $CF cloudflare disconnect > /tmp/bc4.out 2>&1; grep -q 'First: cf-origin bans cloudflare off' /tmp/bc4.out && test -f /etc/cf-origin/cloudflare-token"
 t "bans cloudflare off removes its rules and only its rules" bash -c "$CF bans cloudflare off | grep -q '2 rules removed' && [ \"\$(rulesnow)\" = '192.0.2.99' ]"

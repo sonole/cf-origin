@@ -68,6 +68,40 @@ func Sites() []string {
 		}
 	}
 	sort.Strings(out)
+	if ignored := Ignored(); len(ignored) > 0 && !everySite {
+		var kept []string
+		for _, n := range out {
+			if !sys.Contains(ignored, n) {
+				kept = append(kept, n)
+			}
+		}
+		out = kept
+	}
+	return out
+}
+
+// everySite makes Sites return the ignored ones too, for AllSites.
+var everySite bool
+
+// AllSites is Sites with the ignored ones: for what touches every site of the web server whatever the settings
+// say, as the lock for the whole server does.
+func AllSites() []string {
+	everySite = true
+	defer func() { everySite = false }()
+	return Sites()
+}
+
+// Ignored lists the sites the settings tell cf-origin to leave alone (IGNORE_SITES). It is read here, from the
+// file, because every other package asks this one for the sites.
+func Ignored() []string {
+	var out []string
+	for _, l := range sys.ReadLines(sys.EtcDir + "/config") {
+		if v, ok := strings.CutPrefix(strings.TrimSpace(l), "IGNORE_SITES="); ok {
+			for _, n := range strings.FieldsFunc(strings.ToLower(strings.Trim(v, `"'`)), func(r rune) bool { return r == ',' || r == ' ' }) {
+				out = append(out, n)
+			}
+		}
+	}
 	return out
 }
 

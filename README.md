@@ -340,16 +340,33 @@ token is enough for the checks.
 
 | Command | What it does |
 |---|---|
-| `cf-origin cloudflare check` | Compares each zone with the recommended settings: SSL mode Full (strict), Always Use HTTPS, minimum TLS 1.2, TLS 1.3, Automatic HTTPS Rewrites, DNSSEC, HSTS. **Without a token** it explains each one and where to set it in the dashboard. |
-| `cf-origin cloudflare apply` | Sets what is not as recommended, asking for each one. `--yes` sets all but DNSSEC and HSTS. Those two are only set when named (`--dnssec`, `--hsts`): DNSSEC needs a DS record entered at the registrar, and browsers remember HSTS for months. |
+| `cf-origin cloudflare check [--domain NAME[,NAME...]]` | Compares each zone with the recommended settings: SSL mode Full (strict), Always Use HTTPS, minimum TLS 1.2, TLS 1.3, Automatic HTTPS Rewrites, DNSSEC, HSTS. **Without a token** it explains each one and where to set it in the dashboard. |
+| `cf-origin cloudflare apply [--domain NAME[,NAME...]]` | Sets what is not as recommended, asking for each one. `--yes` sets all but DNSSEC and HSTS. Those two are only set when named (`--dnssec`, `--hsts`): DNSSEC needs a DS record entered at the registrar, and browsers remember HSTS for months. |
 | `cf-origin cert install --api` | Cloudflare issues the origin certificate. The key is made on the server and never leaves it. The cron run renews such a certificate when under 30 days are left, and mails. |
 | `cf-origin cert renew [--force]` | Renews those certificates now. |
-| `cf-origin bans cloudflare on` / `off` | Blocks the addresses fail2ban has banned at Cloudflare too; see "Bans". |
+| `cf-origin bans cloudflare on [--domain NAME[,NAME...]]` / `off` | Blocks the addresses fail2ban has banned at Cloudflare too; see "Bans". |
 | `cf-origin lock --zone-cert` | The lock with a certificate that belongs to your zone alone; see "Lock". |
 | `cf-origin cloudflare disconnect` | Removes the token. Refused while something that needs it is still on at Cloudflare. |
 
 "Full (strict)" is only set when the certificate the server presents would pass it; otherwise Cloudflare would answer
 visitors with error 526. With a token, `status` also checks the token and the SSL mode.
+
+## A server with several domains
+
+cf-origin works on every site of the server at once where that is harmless, and lets you choose where it is not.
+
+| What | Reach | To keep it to some domains |
+|---|---|---|
+| `install` (visitor addresses, fail2ban) | the whole server | Not needed: the header is believed only from Cloudflare, so a site that is not behind it works as before. |
+| `cert install` | the sites you choose | Choose from the list, or `--domain NAME[,NAME...]`. Webmail is asked about. |
+| `lock` | the whole server | `lock --site NAME[,NAME...]` locks only those. |
+| `bans on` | the whole server | It only concerns addresses fail2ban has banned already. |
+| `bans cloudflare on` | every zone the token sees | `bans cloudflare on --domain NAME[,NAME...]`; kept in the settings, and this server's rules leave the other zones. |
+| `cloudflare check` / `apply` | every zone the token sees | `--domain NAME[,NAME...]`. With a terminal `apply` also asks for each setting of each zone. |
+| `status`, `guide` | every site | `install --ignore NAME[,NAME...]` leaves sites out of the checks and the guide (`--ignore none` takes it back). |
+
+`--ignore` is about what cf-origin looks at, not about what the web server does: the lock for the whole server still
+insists that an ignored site is behind the proxy, because it would close that site too.
 
 ## All commands
 
@@ -357,7 +374,7 @@ visitors with error 526. With a token, `status` also checks the token and the SS
 |---|---|
 | `cf-origin guide` | The whole way step by step: what is done, what is next. Changes nothing. |
 | `cf-origin plan` | Looks at the server and says what `install` would do. Changes nothing. |
-| `cf-origin install [--yes] [--cron\|--no-cron] [--daily\|--weekly] [--email A\|--no-email] [--from A] [--fail2ban\|--no-fail2ban]` | Sets up or changes the settings, then refreshes and checks. |
+| `cf-origin install [--yes] [--cron\|--no-cron] [--daily\|--weekly] [--email A\|--no-email] [--from A] [--fail2ban\|--no-fail2ban] [--ignore NAME[,NAME...]]` | Sets up or changes the settings, then refreshes and checks. |
 | `cf-origin status` | Checks the installation. Exit status 0 only when no check failed, so it fits a monitoring job. |
 | `cf-origin refresh [--quiet]` | Fetches and checks the ranges, updates nginx and fail2ban, renews what is due. What cron runs. |
 | `cf-origin cert install [--domain NAME] [--cert FILE --key FILE] [--api] [--webmail\|--no-webmail] [--force]` | Installs a Cloudflare origin certificate. |

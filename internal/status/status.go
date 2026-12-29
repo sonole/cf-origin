@@ -156,6 +156,9 @@ func Command(args []string) {
 	} else {
 		r.Bad("no settings file %s/config: run cf-origin install", sys.EtcDir)
 	}
+	if len(cfg.Ignore) > 0 {
+		r.Info("left alone at your word, so not checked and not counted below: %s (install --ignore)", strings.Join(cfg.Ignore, ", "))
+	}
 	ranges := sys.ReadLines(sys.StateDir + "/ranges")
 	n := len(ranges)
 	last := strings.Join(sys.ReadLines(sys.StateDir+"/last-success"), "")

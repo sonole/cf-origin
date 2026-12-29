@@ -22,6 +22,9 @@
 * The Red Hat family: AlmaLinux 9 and Rocky Linux 9 pass the same tests as Debian and Ubuntu, with nginx and with
   Apache (`httpd`, `/etc/httpd/conf.d`).
 * `status` no longer takes a logrotate that has never run (no state file yet) for a broken logrotate file.
+* Several domains on one server: `--domain NAME[,NAME...]` for `cloudflare check`, `cloudflare apply` and
+  `bans cloudflare on` (kept in the settings), and `install --ignore NAME[,NAME...]` to leave sites out of the checks
+  and the guide.
 
 ## 0.1.0 (2026-12-28)
 

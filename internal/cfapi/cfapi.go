@@ -145,3 +145,39 @@ func SetSetting(token, zoneID, id string, value any) error {
 }
 
 func Query(s string) string { return url.QueryEscape(s) }
+
+// PickZones keeps the zones the named domains belong to (a zone's own name, or a name under it). With no
+// domains named, all of them. unknown: the names no zone was found for.
+func PickZones(zones []*Zone, domains []string) (picked []*Zone, unknown []string) {
+	if len(domains) == 0 {
+		return zones, nil
+	}
+	for _, d := range domains {
+		found := false
+		for _, z := range zones {
+			if d == z.Name || strings.HasSuffix(d, "."+z.Name) {
+				found = true
+				already := false
+				for _, p := range picked {
+					already = already || p.ID == z.ID
+				}
+				if !already {
+					picked = append(picked, z)
+				}
+			}
+		}
+		if !found {
+			unknown = append(unknown, d)
+		}
+	}
+	return picked, unknown
+}
+
+// ZoneNames lists the names of zones, for a message.
+func ZoneNames(zones []*Zone) string {
+	var n []string
+	for _, z := range zones {
+		n = append(n, z.Name)
+	}
+	return strings.Join(n, ", ")
+}

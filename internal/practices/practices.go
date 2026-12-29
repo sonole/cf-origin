@@ -296,13 +296,19 @@ func Command(args []string) {
 		fmt.Println("The token is removed from this server. It is still valid at Cloudflare: delete it there too")
 		fmt.Println("(https://dash.cloudflare.com/profile/api-tokens).")
 	case "check", "status":
-		if !cfCheck(false, nil) {
+		var only []string
+		if len(args) == 2 && args[0] == "--domain" {
+			only = config.List(args[1])
+		} else if len(args) > 0 {
+			sys.Die("usage: cf-origin cloudflare check [--domain NAME[,NAME...]]")
+		}
+		if !cfCheck(false, only, nil) {
 			os.Exit(1)
 		}
 	case "apply":
 		cfApply(args)
 	default:
-		sys.Die("usage: cf-origin cloudflare connect [--token-file FILE] | check | apply [--yes] [--dnssec] [--hsts] | disconnect")
+		sys.Die("usage: cf-origin cloudflare connect [--token-file FILE] | check [--domain NAME[,NAME...]] | apply [--domain NAME[,NAME...]] [--yes] [--dnssec] [--hsts] | disconnect")
 	}
 }
 
@@ -375,7 +381,8 @@ func cfConnect(args []string) {
 
 // cfCheck prints the settings of each zone against the recommendations. Without a token it explains them.
 // With fix set, it calls fix for every setting that is not as recommended.
-func cfCheck(quietOK bool, fix func(z *cfapi.Zone, p practice, sites []string, now string)) bool {
+// only: the domains whose zones are looked at (none named: every zone of the server's sites).
+func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, sites []string, now string)) bool {
 	token := cfapi.Token()
 	if token == "" {
 		fmt.Println("cf-origin is not connected to Cloudflare, so it cannot look for you. What to look at in the dashboard")
@@ -395,6 +402,13 @@ func cfCheck(quietOK bool, fix func(z *cfapi.Zone, p practice, sites []string, n
 		return false
 	}
 	r := &report.Report{}
+	if len(only) > 0 {
+		picked, unknown := cfapi.PickZones(zones, only)
+		if len(unknown) > 0 {
+			sys.Die("no zone of this server's sites for %s. The zones the token sees here: %s", strings.Join(unknown, ", "), cfapi.ZoneNames(zones))
+		}
+		zones, missing = picked, nil
+	}
 	for _, d := range missing {
 		r.Warn("no zone visible to the token for the site %s", d)
 	}
@@ -432,8 +446,16 @@ func cfCheck(quietOK bool, fix func(z *cfapi.Zone, p practice, sites []string, n
 
 func cfApply(args []string) {
 	yes, named := false, map[string]bool{}
-	for _, a := range args {
+	var only []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch a {
+		case "--domain":
+			if i+1 >= len(args) {
+				sys.Die("--domain takes the domains to set: --domain NAME[,NAME...]")
+			}
+			i++
+			only = config.List(args[i])
 		case "--yes":
 			yes = true
 		case "--dnssec":
@@ -441,7 +463,7 @@ func cfApply(args []string) {
 		case "--hsts":
 			named["hsts"] = true
 		default:
-			sys.Die("usage: cf-origin cloudflare apply [--yes] [--dnssec] [--hsts]")
+			sys.Die("usage: cf-origin cloudflare apply [--domain NAME[,NAME...]] [--yes] [--dnssec] [--hsts]")
 		}
 	}
 	token := cfapi.Token()
@@ -458,7 +480,7 @@ func cfApply(args []string) {
 		ask = &sys.Asker{In: bufio.NewReader(tty)}
 	}
 	changed, failed := 0, 0
-	cfCheck(true, func(z *cfapi.Zone, p practice, sites []string, now string) {
+	cfCheck(true, only, func(z *cfapi.Zone, p practice, sites []string, now string) {
 		if p.care != "" {
 			fmt.Println("        Take care: " + p.care)
 		}

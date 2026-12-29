@@ -60,6 +60,14 @@ func Install(args []string) {
 			cfg.Check = true
 		case "--no-check":
 			cfg.Check = false
+		case "--ignore":
+			if i+1 >= len(args) {
+				sys.Die("--ignore takes the sites to leave alone: --ignore NAME[,NAME...]   (--ignore none: leave none alone)")
+			}
+			i++
+			if cfg.Ignore = config.List(args[i]); args[i] == "none" {
+				cfg.Ignore = nil
+			}
 		case "--fail2ban":
 			cfg.Fail2ban = "yes"
 		case "--no-fail2ban":

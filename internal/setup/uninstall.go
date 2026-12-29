@@ -67,7 +67,7 @@ func Uninstall(args []string) {
 	os.Remove(sys.LogrotateFile)
 	if cfg := config.Load(); cfg.BansCF {
 		if token := cfapi.Token(); token != "" {
-			if _, n, err := bans.SyncCloudflare(token, nil); err == nil {
+			if _, n, err := bans.SyncCloudflare(token, nil, nil); err == nil {
 				fmt.Printf("bans: %d rules removed at Cloudflare\n", n)
 			} else {
 				fmt.Printf("bans: the rules at Cloudflare could NOT be removed (%v). Delete them by hand: Security > WAF > Tools, note \"%s\"\n", err, bans.CloudflareNote())

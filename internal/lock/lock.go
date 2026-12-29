@@ -167,7 +167,7 @@ func lockNames() []string {
 
 func allNames() []string {
 	var out []string
-	for _, d := range vhosts.Sites() {
+	for _, d := range vhosts.AllSites() { // also the sites the settings leave alone: this lock closes them too
 		out = append(out, d)
 		if w := "webmail." + d; sys.Platform() == "plesk" && !strings.HasPrefix(d, "webmail.") {
 			if addrs, _ := net.LookupHost(w); len(addrs) > 0 {

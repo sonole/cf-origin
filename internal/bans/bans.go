@@ -212,7 +212,7 @@ func Command(args []string) {
 			fmt.Println("  " + a)
 		}
 	default:
-		sys.Die("usage: cf-origin bans on | off | list | sync [--quiet] | cloudflare on|off")
+		sys.Die("usage: cf-origin bans on | off | list | sync [--quiet] | cloudflare on [--domain NAME[,NAME...]] | cloudflare off")
 	}
 }
 
@@ -293,13 +293,19 @@ func cfBansList(token string, z *cfapi.Zone) (map[string]string, error) {
 	return out, nil
 }
 
-// SyncCloudflare makes the rules at Cloudflare equal to the wanted list (nil: remove them all).
-func SyncCloudflare(token string, want []string) (added, removed int, err error) {
+// SyncCloudflare makes the rules at Cloudflare equal to the wanted list (nil: remove them all). only: the
+// domains whose zones get the rules (none named: every zone); in the other zones this server's rules are removed.
+func SyncCloudflare(token string, wanted []string, only []string) (added, removed int, err error) {
 	zones, _, _, err := cfapi.ServerZones(token)
 	if err != nil {
 		return 0, 0, err
 	}
+	picked, _ := cfapi.PickZones(zones, only)
 	for _, z := range zones {
+		want := wanted
+		if !hasZone(picked, z) {
+			want = nil
+		}
 		have, err := cfBansList(token, z)
 		if err != nil {
 			return added, removed, err
@@ -343,10 +349,27 @@ https://dash.cloudflare.com/profile/api-tokens, "Edit" on the token, and tick
     Firewall Services    Edit     (type "Firewall" into the search box of the permissions)
 The token itself stays the same; nothing has to be pasted again. Then run this command again.`
 
+func hasZone(zones []*cfapi.Zone, z *cfapi.Zone) bool {
+	for _, p := range zones {
+		if p.ID == z.ID {
+			return true
+		}
+	}
+	return false
+}
+
 func cmdBansCloudflare(args []string) {
 	cfg := config.Load()
+	const usage = "usage: cf-origin bans cloudflare on [--domain NAME[,NAME...]] | off"
+	var only []string
+	if len(args) == 3 && args[0] == "on" && args[1] == "--domain" {
+		only, args = config.List(args[2]), args[:1]
+		if len(only) == 0 {
+			sys.Die(usage)
+		}
+	}
 	if len(args) != 1 || (args[0] != "on" && args[0] != "off") {
-		sys.Die("usage: cf-origin bans cloudflare on | off")
+		sys.Die(usage)
 	}
 	token := cfapi.Token()
 	sys.Lock()
@@ -359,7 +382,7 @@ func cmdBansCloudflare(args []string) {
 			sys.Die("cf-origin is no longer connected to Cloudflare, so it cannot remove its rules there. They are the IP Access Rules "+
 				"with the note \"%s\" (Security > WAF > Tools). Connect again (cf-origin cloudflare connect) and repeat, or delete them by hand", CloudflareNote())
 		}
-		_, removed, err := SyncCloudflare(token, nil)
+		_, removed, err := SyncCloudflare(token, nil, nil)
 		if err != nil {
 			sys.Die("could not remove the rules at Cloudflare (%d removed so far); it stays switched on. %v", removed, err)
 		}
@@ -375,19 +398,32 @@ func cmdBansCloudflare(args []string) {
 	if token == "" {
 		sys.Die("not connected to Cloudflare. First: cf-origin cloudflare connect")
 	}
+	scope := "every zone of this server's sites"
+	if len(only) > 0 {
+		zones, _, _, err := cfapi.ServerZones(token)
+		if err != nil {
+			sys.Die("%v", err)
+		}
+		picked, unknown := cfapi.PickZones(zones, only)
+		if len(unknown) > 0 {
+			sys.Die("no zone of this server's sites for %s. The zones the token sees here: %s", strings.Join(unknown, ", "), cfapi.ZoneNames(zones))
+		}
+		scope = "only " + cfapi.ZoneNames(picked)
+	}
 	want, _ := bannable(fail2ban.Banned(), sys.ReadLines(sys.StateDir+"/ranges"))
-	added, removed, err := SyncCloudflare(token, want)
+	added, removed, err := SyncCloudflare(token, want, only)
 	if err != nil {
 		if strings.Contains(err.Error(), "lacks the permission") {
 			fmt.Fprintln(os.Stderr, cfBansPermission)
 		}
 		sys.Die("not switched on. %v", err)
 	}
-	cfg.BansCF = true
+	cfg.BansCF, cfg.BansCFOnly = true, only
 	config.Save(cfg)
-	sys.Logf("bans: Cloudflare on (%d rules added)", added)
+	sys.Logf("bans: Cloudflare on (%d rules added; %s)", added, scope)
 	fmt.Printf("On. Cloudflare now blocks the %d addresses fail2ban has banned (%d rules added, %d removed), before they\n", len(want), added, removed)
 	fmt.Println("reach this server. The run of every minute keeps the rules equal to fail2ban's bans.")
+	fmt.Println("Where: " + scope + ". (Change it by running the command again, with or without --domain.)")
 	fmt.Printf("They are IP Access Rules with the note \"%s\" (Security > WAF > Tools).\n", CloudflareNote())
 	fmt.Println("Switch off (and remove the rules) with: cf-origin bans cloudflare off")
 }
@@ -403,7 +439,7 @@ func cfBansAfterSync(cfg config.Config) {
 		return
 	}
 	want, _ := bannable(fail2ban.Banned(), sys.ReadLines(sys.StateDir+"/ranges"))
-	added, removed, err := SyncCloudflare(token, want)
+	added, removed, err := SyncCloudflare(token, want, cfg.BansCFOnly)
 	if err != nil {
 		sys.WriteFile(sys.StateDir+"/bans-cloudflare-error", err.Error()+"\n", 0o644)
 		sys.Logf("bans: Cloudflare sync FAILED: %v", err)
@@ -430,6 +466,13 @@ func cfBansStatus(r *report.Report, cfg config.Config) {
 		return
 	}
 	want, _ := bannable(fail2ban.Banned(), sys.ReadLines(sys.StateDir+"/ranges"))
+	if len(cfg.BansCFOnly) > 0 {
+		all := zones
+		zones, _ = cfapi.PickZones(all, cfg.BansCFOnly)
+		if len(zones) < len(all) {
+			r.Info("blocking at Cloudflare is set for %s only", cfapi.ZoneNames(zones))
+		}
+	}
 	for _, z := range zones {
 		have, err := cfBansList(token, z)
 		if err != nil {
