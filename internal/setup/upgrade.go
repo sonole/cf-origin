@@ -95,7 +95,7 @@ func Upgrade(args []string) {
 		sys.Die("could not replace %s: %v", sys.BinPath, err)
 	}
 	sys.Logf("upgrade: %s -> %s from %s", sys.Version, newV, src)
-	fmt.Printf("cf-origin %s -> %s (the old one is kept as %s)\n", sys.Version, newV, backup)
+	fmt.Println(sys.Green(fmt.Sprintf("cf-origin %s -> %s", sys.Version, newV)) + fmt.Sprintf(" (the old one is kept as %s)", backup))
 	// From here on the new version does the work: its own migration, cron line, refresh and checks.
 	if sys.RunShow(sys.BinPath, "install", "--yes") {
 		return

@@ -29,7 +29,7 @@ func TestSplitHint(t *testing.T) {
 func TestRenderMark(t *testing.T) {
 	symbols = true
 	out := ansi.ReplaceAllString(renderMark("warn", "shop.example: no DMARC record (_dmarc.shop.example). Without it receivers decide by themselves", 60), "")
-	want := "  ! shop.example  no DMARC record (_dmarc.shop.example)\n      Without it receivers decide by themselves\n"
+	want := "  ! shop.example  no DMARC record (_dmarc.shop.example)\n                  Without it receivers decide by themselves\n"
 	if out != want {
 		t.Errorf("got:\n%s", out)
 	}
@@ -48,5 +48,20 @@ func TestWrap(t *testing.T) {
 	got := wrap("one two three four five six seven eight nine ten eleven twelve", 30, 20)
 	if len(got) != 3 || got[0] != "one two three four" {
 		t.Errorf("%q", got)
+	}
+}
+
+func TestNameColumnAndNoBreak(t *testing.T) {
+	symbols = true
+	NameWidth = 16
+	defer func() { NameWidth = 0 }()
+	out := ansi.ReplaceAllString(renderMark("ok", "shop.example: SPF: "+NoBreak("v=spf1 mx include:mail.example ~all"), 60), "")
+	// the name is padded to the column, the record's value is not cut, and what wraps stays in the column
+	want := "  ✓ shop.example      SPF:\n                      v=spf1 mx include:mail.example ~all\n"
+	if out != want {
+		t.Errorf("got:\n%s", out)
+	}
+	if got := Plain("a: " + NoBreak("b c")); got != "a: b c" {
+		t.Errorf("Plain: %q", got)
 	}
 }

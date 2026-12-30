@@ -53,3 +53,111 @@ func TestDetect(t *testing.T) {
 		t.Errorf("plain files: got %+v", f)
 	}
 }
+
+func TestStatic(t *testing.T) {
+	if f := static(site(t, map[string]string{"index.html": "", "main.dart.js": ""})); f == nil || f.app != "Flutter web" {
+		t.Errorf("flutter: got %+v", f)
+	}
+	if f := static(site(t, map[string]string{"index.html": ""})); f == nil || f.app != "Static files" {
+		t.Errorf("plain files: got %+v", f)
+	}
+	if f := static(site(t, map[string]string{"index.html": "", "contact.php": ""})); f != nil {
+		t.Errorf("files with code next to them: got %+v", f)
+	}
+	if f := static(site(t, map[string]string{"readme.txt": ""})); f != nil {
+		t.Errorf("no index: got %+v", f)
+	}
+}
+
+func TestForwards(t *testing.T) {
+	conf := `
+server {
+	listen 443 ssl;
+	server_name "api.example.com";
+	location ~ ^/(.*) { proxy_pass https://127.0.0.1:7081; proxy_set_header X-Real-IP $remote_addr; }
+	location ^~ /v1/ {
+		proxy_pass http://127.0.0.1:8788;
+		proxy_set_header Host $host;
+		proxy_set_header X-Real-IP $http_cf_connecting_ip;
+	}
+	location /ok/ {
+		proxy_pass http://localhost:9000/;
+		proxy_set_header X-Real-IP $remote_addr;
+	}
+	location /bare/ { proxy_pass http://127.0.0.1:9001; }
+}
+server {
+	server_name other.example.com;
+	proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+	location / { proxy_pass http://127.0.0.1:3000; }
+	location /out/ { proxy_pass https://backend.example.net; }
+}`
+	got := forwards(conf, "api.example.com", "7080", "7081")
+	if len(got) != 3 {
+		t.Fatalf("api: got %+v", got)
+	}
+	want := map[string]string{"/v1/": "warn", "/ok/": "ok", "/bare/": "info"}
+	for _, f := range got {
+		if level, text := f.judge(); level != want[f.path] {
+			t.Errorf("%s: got %s (%s)", f.path, level, text)
+		}
+	}
+	// the header set for the whole server reaches the location that sets none; another machine is no local program
+	other := forwards(conf, "other.example.com")
+	if len(other) != 1 || other[0].target != "127.0.0.1:3000" {
+		t.Fatalf("other: got %+v", other)
+	}
+	if level, text := other[0].judge(); level != "ok" || text != "handed to a program on 127.0.0.1:3000; nginx passes it X-Forwarded-For $proxy_add_x_forwarded_for, where the last address is the visitor's" {
+		t.Errorf("other: got %s (%s)", level, text)
+	}
+	if f := forwards(conf, "none.example.com"); len(f) != 0 {
+		t.Errorf("unknown site: got %+v", f)
+	}
+}
+
+// "nginx -T" prints an included file by itself; the location in it belongs to the server block that includes it.
+func TestInlined(t *testing.T) {
+	conf := `nginx: the configuration file /etc/nginx/nginx.conf syntax is ok
+# configuration file /etc/nginx/nginx.conf:
+http {
+	include mime.types;
+	include /etc/nginx/conf.d/*.conf;
+}
+
+# configuration file /etc/nginx/mime.types:
+types { text/html html; }
+
+# configuration file /etc/nginx/conf.d/site.conf:
+server {
+	server_name api.example.com;
+	include "/srv/system/api.example.com/conf/vhost_nginx.conf";
+}
+server {
+	server_name www.example.com;
+	root /srv/www;
+}
+
+# configuration file /srv/system/api.example.com/conf/vhost_nginx.conf:
+location ^~ /v1/ {
+	proxy_pass http://127.0.0.1:8788;
+	proxy_set_header X-Real-IP $remote_addr;
+}
+`
+	if f := forwards(conf, "api.example.com"); len(f) != 0 {
+		t.Fatalf("before inlining the location is outside the server block: got %+v", f)
+	}
+	full := inlined(conf)
+	got := forwards(full, "api.example.com")
+	if len(got) != 1 || got[0].path != "/v1/" || got[0].target != "127.0.0.1:8788" {
+		t.Fatalf("api: got %+v", got)
+	}
+	if level, _ := got[0].judge(); level != "ok" {
+		t.Errorf("api: got %s", level)
+	}
+	if f := forwards(full, "www.example.com"); len(f) != 0 {
+		t.Errorf("www: got %+v", f)
+	}
+	if plain := "server { server_name a.example.com; }"; inlined(plain) != plain {
+		t.Errorf("text without file marks has to come back as it is")
+	}
+}

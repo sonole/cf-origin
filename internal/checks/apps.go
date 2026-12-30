@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sonole/cf-origin/internal/report"
+	"github.com/sonole/cf-origin/internal/sys"
 )
 
 // An application behind nginx already gets the visitor's address from nginx: as the address of the connection
@@ -72,7 +73,7 @@ func detect(dir string) *finding {
 		src := noComments(read(j("bootstrap", "app.php")) + "\n" + read(j("app", "Http", "Middleware", "TrustProxies.php")))
 		switch {
 		case laravelStar.MatchString(src):
-			return &finding{"Laravel", "warn", "trusts every proxy ('*'), so a visitor can name any address as his own in X-Forwarded-For. " + ownAddressOnly + ": trustProxies(at: '127.0.0.1'), or drop the setting: nginx already hands Laravel the visitor's address"}
+			return &finding{"Laravel", "warn", "trusts every proxy ('*'), so a visitor can name any address as his own in X-Forwarded-For. " + ownAddressOnly + ": " + sys.NoBreak("trustProxies(at: '127.0.0.1')") + ", or drop the setting: nginx already hands Laravel the visitor's address"}
 		case laravelSome.MatchString(src):
 			return &finding{"Laravel", "ok", "trusts named proxies only"}
 		}
@@ -172,42 +173,84 @@ func pythonFiles(dir, name string) []string {
 	return append(out, m...)
 }
 
-// Apps looks at the directory of every site (and the one above it, where frameworks keep their code) for a
-// well-known application, and says how it treats forwarded headers.
-func Apps(r *report.Report, roots map[string]string) {
-	if len(roots) == 0 {
-		return
-	}
-	r.Section("applications and the proxy (well-known ones are recognised; nothing is changed)")
-	var sites []string
-	for s := range roots {
-		sites = append(sites, s)
-	}
-	sort.Strings(sites)
-	seen := map[string]bool{}
-	found := 0
-	for _, s := range sites {
-		for _, dir := range []string{roots[s], filepath.Dir(roots[s])} {
-			f := detect(dir)
-			if f == nil {
-				continue
-			}
-			if !seen[dir] {
-				seen[dir] = true
-				found++
-				switch f.level {
-				case "warn":
-					r.Warn("%s: %s %s", s, f.app, f.text)
-				case "ok":
-					r.Ok("%s: %s %s", s, f.app, f.text)
-				default:
-					r.Info("%s: %s: %s", s, f.app, f.text)
-				}
-			}
-			break
+// static recognises a directory that holds only files for the browser: nothing there runs on the server, so
+// nothing reads forwarded headers.
+func static(dir string) *finding {
+	for _, f := range []string{"flutter_bootstrap.js", "flutter.js", "main.dart.js"} {
+		if exists(filepath.Join(dir, f)) {
+			return &finding{"Flutter web", "ok", "is static files: nothing here reads forwarded headers"}
 		}
 	}
-	if found == 0 {
-		r.Info("no well-known application recognised in the sites' directories")
+	if !exists(filepath.Join(dir, "index.html")) && !exists(filepath.Join(dir, "index.htm")) {
+		return nil
+	}
+	for _, pattern := range []string{"*.php", "*.py", "*.rb", "*.cgi", "*.pl", "*.jsp", "*.aspx"} {
+		if m, _ := filepath.Glob(filepath.Join(dir, pattern)); len(m) > 0 {
+			return nil
+		}
+	}
+	return &finding{"Static files", "ok", "only: nothing here reads forwarded headers"}
+}
+
+// Apps says for every site how what answers there treats forwarded headers: a well-known application in the
+// site's directory (or the one above it, where frameworks keep their code), a program nginx hands the requests
+// to, or plain files. A site where none of these is recognised is named too, so that it is clear what was not
+// looked at. nginxConf is nginx's whole configuration ("" without nginx); skipPorts as for forwards.
+func Apps(r *report.Report, sites []string, roots map[string]string, nginxConf string, skipPorts ...string) {
+	for s := range roots {
+		if !sys.Contains(sites, s) {
+			sites = append(sites, s)
+		}
+	}
+	if len(sites) == 0 {
+		return
+	}
+	sites = append([]string(nil), sites...)
+	sort.Strings(sites)
+	nginxConf = inlined(nginxConf)
+	r.Section("applications and the proxy (what answers at each site; nothing is changed)")
+	say := func(s string, level, text string) {
+		switch level {
+		case "warn":
+			r.Warn("%s: %s", s, text)
+		case "ok":
+			r.Ok("%s: %s", s, text)
+		default:
+			r.Info("%s: %s", s, text)
+		}
+	}
+	seen := map[string]string{}
+	for _, s := range sites {
+		said := false
+		if root := roots[s]; root != "" {
+			for _, dir := range []string{root, filepath.Dir(root)} {
+				f := detect(dir)
+				if f == nil {
+					continue
+				}
+				if first, have := seen[dir]; have {
+					r.Info("%s: the same application as %s", s, first)
+				} else if seen[dir] = s; f.level == "info" {
+					say(s, "info", f.app+": "+f.text)
+				} else {
+					say(s, f.level, f.app+" "+f.text)
+				}
+				said = true
+				break
+			}
+		}
+		for _, f := range forwards(nginxConf, s, skipPorts...) {
+			level, text := f.judge()
+			say(s, level, text)
+			said = true
+		}
+		if said {
+			continue
+		}
+		if f := static(roots[s]); roots[s] != "" && f != nil {
+			say(s, "ok", f.app+" "+f.text)
+		} else {
+			r.Info("%s: no well-known application recognised, so not looked at", s)
+		}
 	}
 }

@@ -178,7 +178,7 @@ It then looks at three things around the installation. These only ever warn:
 |---|---|
 | **DNS and mail records** | For each domain: is DNSSEC complete (DS record at the registry), are SPF, DKIM and DMARC in place and sensible, and does a DNS server listen on the server although the nameservers are elsewhere. |
 | **What gives the address away** | Which names of the domains resolve straight to the server instead of to Cloudflare. With a token it reads every record of the zone; without one it tries the usual names (`mail`, `ftp`, `direct`, ...). A mail name is explained, anything else is a warning. |
-| **Applications and the proxy** | Recognises Laravel, WordPress, Symfony, Drupal, Nextcloud, Django, Flask, FastAPI, Rails, Express and Next.js in the sites' directories and warns when one believes forwarded headers from anybody (Laravel's `trustProxies('*')`, Express's `trust proxy: true`, ...). Then a visitor can name any address as his own. |
+| **Applications and the proxy** | Says for every site what answers there. A well-known application in the site's directory (Laravel, WordPress, Symfony, Drupal, Nextcloud, Django, Flask, FastAPI, Rails, Express, Next.js): a warning when it believes forwarded headers from anybody (Laravel's `trustProxies('*')`, Express's `trust proxy: true`, ...), because a visitor can then name any address as his own. A program nginx hands the requests to (`proxy_pass` to a local port): a warning when nginx passes it a header as it arrived (`$http_cf_connecting_ip`, `$http_x_forwarded_for`) instead of `$remote_addr`. Plain files (a Flutter web build, a static site): nothing to check. Anything else is named as not looked at. |
 
 Three ways to use it:
 
@@ -189,7 +189,8 @@ cf-origin status --mail     # what cron runs every day: silent, mails when a che
 ```
 
 On a terminal the lines are coloured: `✓` passed, `!` a warning, `✗` failed, `·` only said. What was found stands on
-the first line, what to do about it dimmed below it. Into a pipe, a file, cron or a mail the same lines go as plain
+the first line, what to do about it dimmed below it; an explanation that holds for several sites or zones is
+shown the first time only. Into a pipe, a file, cron or a mail the same lines go as plain
 text (`ok`, `warn`, `FAIL`, `-`), which is what a script should read. `NO_COLOR=1` gives the plain text on a terminal
 too, and `CLICOLOR_FORCE=1` the colours everywhere.
 

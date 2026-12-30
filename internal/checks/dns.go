@@ -90,7 +90,7 @@ func DNS(r *report.Report, sites []string) {
 			if len(spf) == 0 {
 				r.Info("%s: receives no mail (no MX). A record \"v=spf1 -all\" would tell the world that it sends none either", z)
 			} else {
-				r.Ok("%s: receives no mail (no MX); SPF: %s", z, spf[0])
+				r.Ok("%s: receives no mail (no MX); SPF: %s", z, sys.NoBreak(spf[0]))
 			}
 			continue
 		}
@@ -104,7 +104,7 @@ func DNS(r *report.Report, sites []string) {
 		case strings.Contains(spf[0], "?all"):
 			r.Warn("%s: the SPF record ends in \"?all\", which says nothing about other senders: %s", z, spf[0])
 		default:
-			r.Ok("%s: SPF: %s", z, spf[0])
+			r.Ok("%s: SPF: %s", z, sys.NoBreak(spf[0]))
 		}
 		dmarcTXT, _ := dnsq.Query("_dmarc."+z, dnsq.TXT)
 		dmarc := startsWith(dmarcTXT, "v=dmarc1")
@@ -114,7 +114,7 @@ func DNS(r *report.Report, sites []string) {
 		case strings.Contains(strings.ReplaceAll(strings.ToLower(dmarc[0]), " ", ""), ";p=none"):
 			r.Info("%s: DMARC only reports (p=none); forged mail is still delivered. Move to quarantine once the reports look right", z)
 		default:
-			r.Ok("%s: DMARC: %s", z, dmarc[0])
+			r.Ok("%s: DMARC: %s", z, sys.NoBreak(dmarc[0]))
 		}
 		found := ""
 		for _, sel := range dkimSelectors {

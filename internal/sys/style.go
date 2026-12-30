@@ -67,7 +67,27 @@ func Cyan(s string) string   { return paint(cCyan, s) }
 func Orange(s string) string { return paint(cOrange, s) }
 
 // Plain is a message as plain output shows it.
-func Plain(s string) string { return strings.ReplaceAll(s, HintBreak, " ") }
+func Plain(s string) string { return plainer.Replace(s) }
+
+var plainer = strings.NewReplacer(HintBreak, " ", nbsp, " ")
+
+const nbsp = "\u00a0"
+
+// NoBreak keeps a piece of a message on one line where lines are wrapped: a record's value, a piece of code.
+// Everywhere it is shown, it reads as it was given.
+func NoBreak(s string) string { return strings.ReplaceAll(s, " ", nbsp) }
+
+// LineName is the name a check line starts with ("shop.example: ..."), or "".
+func LineName(text string) string {
+	if m := nameFirst.FindStringSubmatch(text); m != nil {
+		return m[1]
+	}
+	return ""
+}
+
+// NameWidth is the room the name at the start of a check line gets, so that the lines of several sites stand
+// under each other. 0: each name takes what it needs.
+var NameWidth int
 
 var plainMark = map[string]string{"ok": "ok    ", "fail": "FAIL  ", "warn": "warn  ", "info": "-     "}
 
@@ -119,6 +139,14 @@ func renderMark(level, text string, width int) string {
 	}
 	colour := map[string]string{"ok": cGreen, "fail": cRed + cBold, "warn": cYellow, "info": cDim}[level]
 	found, hint := splitHint(level, text)
+	// what a warning or a remark means is explained the first time; a failure always says what to do
+	if hint != "" && level != "fail" {
+		if explained[hint] {
+			hint = ""
+		} else {
+			explained[hint] = true
+		}
+	}
 
 	// the name a line is about, and a trailing remark in brackets, are set apart from the finding
 	name, tail := "", ""
@@ -130,11 +158,20 @@ func renderMark(level, text string, width int) string {
 			found, tail = found[:loc[0]], found[loc[0]+1:]
 		}
 	}
-	first := len(indent)
+	// with a name in front, the text of the line stands in a column of its own, and stays there when it wraps
+	pad := ""
 	if name != "" {
-		first += utf8.RuneCountInString(name) + 2
+		n := utf8.RuneCountInString(name)
+		if n < NameWidth {
+			name += strings.Repeat(" ", NameWidth-n)
+			n = NameWidth
+		}
+		if len(indent)+n+2 <= width/2 {
+			pad = strings.Repeat(" ", n+2)
+		}
 	}
-	lines := wrap(found+ifNot(tail == "", " "+tail), width-len(indent), width-first)
+	first := width - len(indent) - utf8.RuneCountInString(name) - ifInt(name != "", 2)
+	lines := wrap(found+ifNot(tail == "", " "+tail), width-len(indent)-len(pad), first)
 	var b strings.Builder
 	for i, l := range lines {
 		body := l
@@ -159,14 +196,18 @@ func renderMark(level, text string, width int) string {
 				b.WriteString(cCyan + name + cReset + "  ")
 			}
 		} else {
-			b.WriteString(indent)
+			b.WriteString(indent + pad)
 		}
 		b.WriteString(body + "\n")
 	}
-	for _, l := range wrap(hint, width-len(indent)-2, width-len(indent)-2) {
-		b.WriteString(indent + "  " + cDim + l + cReset + "\n")
+	hintIn := indent + "  "
+	if pad != "" {
+		hintIn = indent + pad
 	}
-	return b.String()
+	for _, l := range wrap(hint, width-len(hintIn), width-len(hintIn)) {
+		b.WriteString(hintIn + cDim + l + cReset + "\n")
+	}
+	return strings.ReplaceAll(b.String(), nbsp, " ")
 }
 
 // style colours the finding itself: a failure stays red to the end of the line, plain information is dimmed.
@@ -178,6 +219,13 @@ func style(level, s string) string {
 		return cDim + s + cReset
 	}
 	return s
+}
+
+func ifInt(yes bool, n int) int {
+	if yes {
+		return n
+	}
+	return 0
 }
 
 func ifNot(skip bool, s string) string {
@@ -200,8 +248,9 @@ func wrap(text string, width, firstWidth int) []string {
 	}
 	var out []string
 	line, limit := "", firstWidth
-	for _, w := range strings.Fields(text) {
+	for _, w := range strings.Split(text, " ") { // not Fields: a no-break space holds its words together
 		switch {
+		case w == "":
 		case line == "":
 			line = w
 		case utf8.RuneCountInString(line)+1+utf8.RuneCountInString(w) <= limit:
@@ -244,7 +293,50 @@ func Title(title string) {
 	if i := strings.Index(title, " ("); i > 0 && strings.HasSuffix(title, ")") {
 		title, rest = title[:i], title[i:]
 	}
-	fmt.Println(cBold + title + cReset + ifNot(rest == "", cDim+rest+cReset))
+	// a long remark after the title wraps under it
+	lines := wrap(title+rest, Width()-2, Width())
+	for i, l := range lines {
+		switch {
+		case i == 0 && len(l) >= len(title):
+			fmt.Println(cBold + title + cReset + cDim + l[len(title):] + cReset)
+		case i == 0:
+			fmt.Println(cBold + l + cReset)
+		default:
+			fmt.Println("  " + cDim + l + cReset)
+		}
+	}
+}
+
+// Done prints the line that says a command did its work.
+func Done(format string, a ...any) {
+	if !Quiet {
+		fmt.Println(Green(fmt.Sprintf(format, a...)))
+	}
+}
+
+// Para prints a sentence or two of running text, wrapped to the terminal where the output is one.
+func Para(text string) {
+	if !styled {
+		fmt.Println(text)
+		return
+	}
+	for _, l := range wrap(text, Width(), Width()) {
+		fmt.Println(l)
+	}
+}
+
+var explained = map[string]bool{}
+
+// Explain is Hint for a text that says what a finding means: on a terminal it is shown the first time only,
+// however many sites or zones have the same finding.
+func Explain(indent int, text string) {
+	if styled {
+		if explained[text] {
+			return
+		}
+		explained[text] = true
+	}
+	Hint(indent, "%s", text)
 }
 
 // Hint prints lines that explain the check line above them. indent is the plain output's indentation.
@@ -254,7 +346,7 @@ func Hint(indent int, format string, a ...any) {
 		text = fmt.Sprintf(format, a...)
 	}
 	if !styled {
-		fmt.Println(strings.Repeat(" ", indent) + text)
+		fmt.Println(strings.Repeat(" ", indent) + Plain(text))
 		return
 	}
 	in := "      "
@@ -262,7 +354,7 @@ func Hint(indent int, format string, a ...any) {
 		in = "          "
 	}
 	for _, l := range wrap(text, Width()-len(in), Width()-len(in)) {
-		fmt.Println(in + cDim + l + cReset)
+		fmt.Println(in + cDim + strings.ReplaceAll(l, nbsp, " ") + cReset)
 	}
 }
 

@@ -136,7 +136,7 @@ func Command(args []string) {
 		}
 	}
 	cfg := config.Load()
-	r := &report.Report{Silent: asJSON || byMail}
+	r := &report.Report{Silent: asJSON || byMail, Align: true}
 	started := time.Now()
 	if !r.Silent {
 		if sys.Styled() {
@@ -350,6 +350,8 @@ func Command(args []string) {
 			r.Info("could not ask for the latest release now")
 		} else if release.Newer(tag, sys.Version) {
 			r.Info("a newer release is out: %s (install it with: cf-origin upgrade)", tag)
+		} else if release.Newer(sys.Version, tag) {
+			r.Ok("cf-origin %s is newer than the latest release (%s)", sys.Version, tag)
 		} else {
 			r.Ok("cf-origin %s is the latest release", sys.Version)
 		}
@@ -400,7 +402,14 @@ func Command(args []string) {
 	if sites := vhosts.Sites(); len(sites) > 0 {
 		checks.DNS(r, sites)
 		checks.Exposure(r, sites, lock.IsOn())
-		checks.Apps(r, vhosts.Roots())
+		conf, skip := "", []string(nil)
+		if nginx.Present() {
+			conf, _ = sys.Run("nginx", "-T")
+		}
+		if sys.Platform() == "plesk" {
+			skip = []string{"7080", "7081"} // Plesk's Apache behind nginx
+		}
+		checks.Apps(r, sites, vhosts.Roots(), conf, skip...)
 	}
 
 	if token := cfapi.Token(); token != "" {
@@ -462,6 +471,7 @@ func Command(args []string) {
 		mailResult(cfg, r)
 		return
 	}
+	r.Flush()
 	fmt.Println()
 	sys.Result(r.Failed, r.Warned, r.Passed)
 	if r.Failed > 0 {

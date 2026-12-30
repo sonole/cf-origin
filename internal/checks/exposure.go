@@ -94,6 +94,7 @@ func Exposure(r *report.Report, sites []string, locked bool) {
 	}
 	token := cfapi.Token()
 	total := 0
+	var hows []string
 	for _, z := range sortedKeys(zones) {
 		names, complete := zoneNames(token, z)
 		mx, _ := dnsq.Query(z, dnsq.MX)
@@ -130,9 +131,16 @@ func Exposure(r *report.Report, sites []string, locked bool) {
 			r.Warn("%s: %s resolve(s) straight to this server, not through Cloudflare. Switch the proxy on for the name, or delete the record if nothing uses it", z, strings.Join(other, ", "))
 		}
 		if len(mail)+len(other) == 0 {
-			r.Ok("%s: no name was found that resolves to this server (%s)", z, how)
+			r.Ok("%s: no name was found that resolves to this server", z)
+			hows = append(hows, how)
 		} else if !complete {
 			r.Info("%s: %s", z, how)
+		}
+	}
+	// how it was looked for is said once, not on the line of every zone
+	for i, h := range hows {
+		if !sys.Contains(hows[:i], h) {
+			r.Info("where no name was found: %s", h)
 		}
 	}
 	if total > 0 {

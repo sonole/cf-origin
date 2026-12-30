@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.2.4 (2026-12-30)
+
+* `status`, "applications and the proxy", now has a line for every site, so that it is clear what was looked at:
+  * a site, or a path of it, that nginx hands to a program on the server (`proxy_pass` to a local port) is named
+    with the address header nginx passes it. A header passed as it arrived (`$http_cf_connecting_ip`,
+    `$http_x_forwarded_for`, ...) is a warning: whoever reaches the server directly can name any address.
+    `$remote_addr` is right, and no header at all is said. A location that stands in an included file is found
+    too, as a panel keeps its "additional nginx directives";
+  * a Flutter web build and a directory of plain files are recognised as having nothing to check;
+  * a second site served from the same directory points to the first, and a site where nothing is recognised is
+    named as not looked at. Before, such sites were left out without a word.
+
+How `status`, `guide` and `cloudflare check` read on a terminal, after the first runs of 0.2.3 on real servers.
+Plain output (pipes, cron, mail, `--json`) changes only where said.
+
+* What a warning or a remark means is explained the first time only, not again for every zone or site with the
+  same finding (HSTS in `cloudflare check`, DNSSEC in `status`). A failed check always says what to do, and
+  `cloudflare apply` says everything each time before it asks.
+
+* `status`: within a section the sites' names stand in one column, and a line that wraps stays in its column.
+  For that a section is shown when it is complete, no longer line by line.
+* `status`: a record's value (SPF, DMARC) and a piece of code in an advice are no longer cut in the middle.
+* `status`, "what gives this server's address away": how the names were looked for is said once, on a line of
+  its own, where it stood in brackets on the line of every zone. This also changes the plain text.
+* `cloudflare check`: the title of a zone with many sites and the closing line wrap to the terminal.
+* `refresh` and `upgrade`: the line that says it worked is green.
+* `status`: a build that is ahead of the latest release says so, where it called itself the latest release.
+* `guide`: a step that is done shows where it stands and no longer how to do it (steps 2 and 4), and the names
+  take the room of the longest of them, not 30 characters. This also changes the plain text.
+
 ## 0.2.3 (2026-12-30)
 
 * Easier to read on a terminal: check lines are coloured and marked `✓` `!` `✗` `·`, what was found is set apart

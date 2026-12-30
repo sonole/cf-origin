@@ -372,13 +372,30 @@ export CF_ORIGIN_API=http://127.0.0.1:8098; $CF cloudflare connect --token-file 
 t "with a token the zone's real records are read: a forgotten name is found" bash -c "$CF status > /tmp/e2.out; grep -q 'warn  shop.example: old.shop.example resolve(s) straight to this server' /tmp/e2.out && ! grep -q 'usual names' /tmp/e2.out || { sed -n '/gives this/,/^[a-zA-Z]/p' /tmp/e2.out; false; }"
 $CF cloudflare disconnect >/dev/null; unset CF_ORIGIN_API
 unhost 'mail.shop.example ftp.shop.example'
-t "no name points here: one ok line" bash -c "$CF status | grep -q 'ok    shop.example: no name was found that resolves to this server'"
+t "no name points here: one ok line, and how it was looked for is said once" bash -c "$CF status > /tmp/e3.out; grep -q 'ok    shop.example: no name was found that resolves to this server\$' /tmp/e3.out && [ \$(grep -c 'where no name was found: ' /tmp/e3.out) = 1 ]"
 mkdir -p /srv/app/public /srv/app/bootstrap /srv/blog; touch /srv/app/artisan; echo "\$middleware->trustProxies(at: '*');" > /srv/app/bootstrap/app.php; echo "<?php define('DB_NAME', 'x');" > /srv/blog/wp-config.php
 printf 'server { listen 80; server_name app.shop.example; root /srv/app/public; }\nserver { listen 80; server_name blog.shop.example; root /srv/blog; }\n' > /etc/nginx/conf.d/apps.conf; nginx -s reload; sleep 1
 echo "173.245.48.10 app.shop.example blog.shop.example" >> /etc/hosts
 t "applications: Laravel trusting every proxy is a warning, a plain WordPress is fine" bash -c "$CF status > /tmp/a1.out; grep -q \"warn  app.shop.example: Laravel trusts every proxy\" /tmp/a1.out && grep -q 'ok    blog.shop.example: WordPress takes the visitor.s address from nginx' /tmp/a1.out || { sed -n '/^applications/,/^[A-Z]/p' /tmp/a1.out; false; }"
 echo "\$middleware->trustProxies(at: '127.0.0.1');" > /srv/app/bootstrap/app.php
 t "fixed in the application: the warning is gone" bash -c "$CF status | grep -q 'ok    app.shop.example: Laravel trusts named proxies only'"
+# every site gets a line: a path handed to a local program, a Flutter build, plain files, and one with nothing known
+# the location stands in a file of its own, as a panel keeps it: "nginx -T" prints that file apart from the server block
+echo 'location ^~ /v1/ { proxy_pass http://127.0.0.1:8788; proxy_set_header Host $host; proxy_set_header X-Real-IP $http_cf_connecting_ip; }' > /etc/nginx/api-shop.inc
+mkdir -p /srv/flutter /srv/plain /srv/odd; touch /srv/flutter/index.html /srv/flutter/main.dart.js /srv/plain/index.html /srv/odd/data.bin
+cat > /etc/nginx/conf.d/apps2.conf <<'EOF2'
+server { listen 80; server_name api.shop.example; root /srv/odd; include /etc/nginx/api-shop.inc; }
+server { listen 80; server_name web.shop.example; root /srv/flutter; }
+server { listen 80; server_name plain.shop.example; root /srv/plain; }
+server { listen 80; server_name odd.shop.example; root /srv/odd; }
+EOF2
+nginx -s reload; sleep 1; echo "173.245.48.10 api.shop.example web.shop.example plain.shop.example odd.shop.example" >> /etc/hosts
+t "a program behind nginx that gets the header as it arrived is a warning" bash -c "$CF status > /tmp/a2.out; grep -q 'warn  api.shop.example: /v1/ is handed to a program on 127.0.0.1:8788, and nginx passes it X-Real-IP \$http_cf_connecting_ip' /tmp/a2.out || { sed -n '/^applications/,/^[A-Z]/p' /tmp/a2.out; false; }"
+t "Flutter and plain files are recognised, and a site with nothing known is named" bash -c "grep -q 'ok    web.shop.example: Flutter web is static files' /tmp/a2.out && grep -q 'ok    plain.shop.example: Static files only' /tmp/a2.out && grep -q -- '-     odd.shop.example: no well-known application recognised, so not looked at' /tmp/a2.out"
+sed -i 's/\$http_cf_connecting_ip/$remote_addr/' /etc/nginx/api-shop.inc; nginx -s reload; sleep 1
+t "with \$remote_addr it is fine" bash -c "$CF status | grep -q 'ok    api.shop.example: /v1/ is handed to a program on 127.0.0.1:8788; nginx passes it the visitor.s address (X-Real-IP \$remote_addr)'"
+t "an explanation is shown once on a terminal, however many sites have the finding" bash -c "CLICOLOR_FORCE=1 LANG=C.UTF-8 COLUMNS=200 $CF status > /tmp/a3.out; [ \$(grep -c 'no DNSSEC' /tmp/a3.out) -ge 1 ] && [ \$(grep -c 'has not been entered at the registrar yet' /tmp/a3.out) -le 1 ]"
+rm -f /etc/nginx/conf.d/apps2.conf /etc/nginx/api-shop.inc; nginx -s reload; sleep 1; sed -i '/api.shop.example/d' /etc/hosts 2>/dev/null || { grep -v api.shop.example /etc/hosts > /tmp/hosts.new; cat /tmp/hosts.new > /etc/hosts; }
 t "warnings never fail the check, and the daily mail stays silent about them" bash -c "dns '{\"shop.example\": {\"NS\": [\"a.ns.cloudflare.com\"], \"MX\": [\"mail.shop.example\"]}}'; : > /tmp/mail.txt; $CF status --mail && ! test -s /tmp/mail.txt"
 rm -f /etc/nginx/conf.d/apps.conf; nginx -s reload; unhost 'app.shop.example blog.shop.example'
 dns "{\"shop.example\": {$NSCF}}"; unset CF_ORIGIN_OWN_ADDRESSES

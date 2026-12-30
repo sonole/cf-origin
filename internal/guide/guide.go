@@ -80,6 +80,7 @@ func Command() {
 		prepared = false
 	}
 	sites := vhosts.Sites()
+	nameW := 0 // the names stand in a column as wide as the longest of them
 	next := ""
 	mark := func(done bool, step string) string {
 		switch {
@@ -112,7 +113,14 @@ func Command() {
 			fmt.Println("  " + sys.Dim(dot+" later  "+title))
 		}
 	}
-	line := func(text string) {
+	// help is a line that says how to do the step: left out once the step is done
+	var line func(string)
+	help := func(text string) {
+		if state != "[done]" {
+			line(text)
+		}
+	}
+	line = func(text string) {
 		if !sys.Styled() {
 			fmt.Println("       " + text)
 			return
@@ -139,6 +147,11 @@ func Command() {
 		fmt.Println("\nNo sites were found on this server (Plesk's list, or the names the web server serves), so the next steps are general:")
 		sites = []string{"example.com"}
 	}
+	for _, d := range sites {
+		if len(d)+1 > nameW {
+			nameW = len(d) + 1
+		}
+	}
 	var on, off []string
 	for _, d := range sites {
 		if ok, _ := vhosts.IsProxied(d, ranges); ok {
@@ -162,7 +175,7 @@ func Command() {
 					break
 				}
 				all = all && good
-				mode += fmt.Sprintf("%-30s SSL mode: %s\n", z.Name, now)
+				mode += fmt.Sprintf("%-*s SSL mode: %s\n", nameW, z.Name, now)
 			}
 			if mode != "" {
 				m2 = mark(all, "2")
@@ -172,14 +185,14 @@ func Command() {
 		m2 = mark(false, "2")
 	}
 	step(m2, "2. In Cloudflare, set the SSL mode to \"Full (strict)\"")
-	line("https://dash.cloudflare.com > the domain > SSL/TLS > Overview > Configure > Full (strict).")
-	line("It has no effect while the records are \"DNS only\", and it works with the certificate the")
-	line("server has now. With \"Flexible\" Cloudflare would talk to the server without encryption.")
+	help("https://dash.cloudflare.com > the domain > SSL/TLS > Overview > Configure > Full (strict).")
+	help("It has no effect while the records are \"DNS only\", and it works with the certificate the")
+	help("server has now. With \"Flexible\" Cloudflare would talk to the server without encryption.")
 	if mode != "" {
 		for _, l := range strings.Split(strings.TrimSpace(mode), "\n") {
 			line(l)
 		}
-		line("Read through the API. To set it from here: cf-origin cloudflare apply")
+		help("Read through the API. To set it from here: cf-origin cloudflare apply")
 	} else if len(off) > 0 {
 		line("This cannot be seen from the server: confirm it in Cloudflare yourself before step 3,")
 		line("or let cf-origin read it: cf-origin cloudflare connect")
@@ -190,11 +203,11 @@ func Command() {
 
 	step(mark(len(off) == 0, "3"), "3. Switch the proxy on")
 	for _, d := range on {
-		line(fmt.Sprintf("%-30s behind Cloudflare", d))
+		line(fmt.Sprintf("%-*s behind Cloudflare", nameW, d))
 	}
 	for _, d := range off {
 		_, addrs := vhosts.IsProxied(d, ranges)
-		line(fmt.Sprintf("%-30s NOT proxied yet (resolves to %s)", d, sys.OrNothing(addrs)))
+		line(fmt.Sprintf("%-*s NOT proxied yet (resolves to %s)", nameW, d, sys.OrNothing(addrs)))
 	}
 	if len(off) > 0 {
 		line("Cloudflare > the domain > DNS > Records > \"Edit\" on the record of the name (and of \"www\")")
@@ -219,10 +232,10 @@ func Command() {
 	if len(on) > 0 {
 		line(fmt.Sprintf("Today's logs: %d requests looked at, %d of them logged with a Cloudflare address.", seen, fromCF))
 	}
-	line("Run:  cf-origin status")
-	line("The lines under \"what the logs show\" must say that no request is logged with a Cloudflare")
-	line("address, and the result must be \"RESULT: ok\". Open the site in a browser first, so that")
-	line("there are requests to look at.")
+	help("Run:  cf-origin status")
+	help("The lines under \"what the logs show\" must say that no request is logged with a Cloudflare")
+	help("address, and the result must be \"RESULT: ok\". Open the site in a browser first, so that")
+	help("there are requests to look at.")
 
 	allOrigin := len(on) > 0
 	var lines []string
@@ -230,12 +243,12 @@ func Command() {
 		issuer, end := presented(d)
 		switch {
 		case issuer == "":
-			lines = append(lines, fmt.Sprintf("%-30s no certificate answered on port 443", d))
+			lines = append(lines, fmt.Sprintf("%-*s no certificate answered on port 443", nameW, d))
 			allOrigin = false
 		case strings.Contains(strings.ToLower(issuer), "cloudflare"):
-			lines = append(lines, fmt.Sprintf("%-30s origin certificate, valid until %s", d, end.Format("2006-01-02")))
+			lines = append(lines, fmt.Sprintf("%-*s origin certificate, valid until %s", nameW, d, end.Format("2006-01-02")))
 		default:
-			lines = append(lines, fmt.Sprintf("%-30s still a public certificate, valid until %s; it keeps working until then", d, end.Format("2006-01-02")))
+			lines = append(lines, fmt.Sprintf("%-*s still a public certificate, valid until %s; it keeps working until then", nameW, d, end.Format("2006-01-02")))
 			allOrigin = false
 		}
 	}

@@ -84,7 +84,7 @@ func Command(args []string) {
 	sys.WriteFile(sys.StateDir+"/last-success", time.Now().Format("2006-01-02 15:04:05")+"\n", 0o644)
 	yn := map[bool]string{true: "yes", false: "no"}
 	sys.Logf("refresh ok: %d ranges, changed: %s", len(ranges), yn[changed])
-	sys.Say("refresh ok: %d ranges", len(ranges))
+	sys.Done("refresh ok: %d ranges", len(ranges))
 	lock.RefreshPullCA(cfg)
 	// Certificates issued through the API are kept valid by the same run.
 	if done, problems := cert.Renew(cfg, false); len(done)+len(problems) > 0 {

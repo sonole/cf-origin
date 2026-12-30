@@ -431,8 +431,13 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 				} else {
 					r.Warn("%s: %s (recommended: %s)", p.title, now, p.want)
 				}
-				sys.Hint(8, "%s", p.why)
-				sys.Hint(8, "%s", "In the dashboard: "+p.where)
+				if fix == nil {
+					sys.Explain(8, p.why)
+					sys.Explain(8, "In the dashboard: "+p.where)
+				} else { // about to be asked: everything is said each time
+					sys.Hint(8, "%s", p.why)
+					sys.Hint(8, "%s", "In the dashboard: "+p.where)
+				}
 				if p.id == "dnssec" && now == "pending" {
 					showDS(token, z)
 				}
@@ -443,7 +448,8 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 		}
 	}
 	if fix == nil && (r.Failed > 0 || r.Warned > 0) {
-		fmt.Println("\nTo set them from here: cf-origin cloudflare apply   (it asks for each one). Or by hand, at the places named above.")
+		fmt.Println()
+		sys.Para("To set them from here: cf-origin cloudflare apply   (it asks for each one). Or by hand, at the places named above.")
 	}
 	return r.Failed == 0
 }
