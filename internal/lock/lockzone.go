@@ -214,7 +214,7 @@ func cmdLockZone() {
 	if err != nil {
 		sys.Die("could not make the CA: %v", err)
 	}
-	fmt.Printf("  ok    this server's own CA for the lock: %s (valid until %s; its key stays here, in %s)\n", ca.Subject.CommonName, ca.NotAfter.Format("2006-01-02"), zoneCAKey)
+	sys.Mark("ok", "this server's own CA for the lock: %s (valid until %s; its key stays here, in %s)", ca.Subject.CommonName, ca.NotAfter.Format("2006-01-02"), zoneCAKey)
 
 	// nginx trusts both for the change-over: Cloudflare's shared CA and this server's own.
 	shared, err := os.ReadFile(pullCA)
@@ -226,7 +226,7 @@ func cmdLockZone() {
 	if err := writeLockFile(lockBundle); err != nil {
 		sys.Die("%v", err)
 	}
-	fmt.Println(w("  ok    for the change-over nginx accepts both: Cloudflare's shared certificate and the zone's own"))
+	sys.Mark("ok", "%s", w("for the change-over nginx accepts both: Cloudflare's shared certificate and the zone's own"))
 
 	state := readZoneState()
 	for _, z := range zones {
@@ -234,7 +234,7 @@ func cmdLockZone() {
 			var up uploaded
 			if end, _ := time.Parse("2006-01-02", zc.Expires); time.Until(end) > 30*24*time.Hour &&
 				cfapi.Call(token, "GET", "/zones/"+z.ID+"/origin_tls_client_auth/"+zc.CertID, nil, &up) == nil && up.Status == "active" {
-				fmt.Printf("  ok    %s: the certificate uploaded earlier is in use at Cloudflare (until %s)\n", z.Name, zc.Expires)
+				sys.Mark("ok", "%s: the certificate uploaded earlier is in use at Cloudflare (until %s)", z.Name, zc.Expires)
 				continue
 			}
 		}
@@ -247,14 +247,14 @@ func cmdLockZone() {
 		if err != nil {
 			sys.Die(w("%v. nginx still accepts Cloudflare's shared certificate, so the sites work and stay locked as before"), err)
 		}
-		fmt.Printf("  ok    %s: in use at Cloudflare (valid until %s)\n", z.Name, zc.Expires)
+		sys.Mark("ok", "%s: in use at Cloudflare (valid until %s)", z.Name, zc.Expires)
 		sys.Logf("lock: zone certificate %s uploaded for %s (until %s)", zc.CertID, z.Name, zc.Expires)
 	}
 	for _, z := range zones {
 		if err := cfapi.Call(token, "PUT", "/zones/"+z.ID+"/origin_tls_client_auth/settings", map[string]bool{"enabled": true}, nil); err != nil {
 			sys.Die("could not switch zone-level Authenticated Origin Pulls on for %s: %v. The sites work and stay locked as before", z.Name, err)
 		}
-		fmt.Printf("  ok    %s: zone-level Authenticated Origin Pulls is on at Cloudflare\n", z.Name)
+		sys.Mark("ok", "%s: zone-level Authenticated Origin Pulls is on at Cloudflare", z.Name)
 	}
 
 	// Now trust the zone's own CA alone. If Cloudflare is not showing the new certificate yet, go back to
@@ -281,11 +281,11 @@ func cmdLockZone() {
 		}
 	}
 	for _, n := range names {
-		fmt.Printf("  ok    %s answers through Cloudflare with the zone's own certificate\n", n)
+		sys.Mark("ok", "%s answers through Cloudflare with the zone's own certificate", n)
 	}
 	status, body, err := fetchSite(names[0], true)
 	if no, _ := directRefused(status, body, err); no {
-		fmt.Println("  ok    asked directly, this server refuses")
+		sys.Mark("ok", "asked directly, this server refuses")
 	}
 	os.Remove(lockBundle)
 	sys.WriteFile(sys.StateDir+"/locked", time.Now().Format("2006-01-02 15:04:05")+" zone\n", 0o644)

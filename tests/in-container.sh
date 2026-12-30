@@ -65,6 +65,10 @@ sed -i '/su root root/d' /etc/logrotate.d/cf-origin
 t "status notices a logrotate file that logrotate refuses" bash -c "$CF status | grep -q 'FAIL  logrotate would not rotate'"
 $CF install --yes >/dev/null 2>&1
 t "status passes" $CF status
+t "without a terminal the output has no colour codes" bash -c "! $CF status | grep -q \$'\\033'"
+t "CLICOLOR_FORCE colours it, with marks instead of words" bash -c "CLICOLOR_FORCE=1 LANG=C.UTF-8 $CF status > /tmp/col.out; grep -q \$'\\033' /tmp/col.out && grep -q '✓' /tmp/col.out && grep -q 'RESULT: ok' /tmp/col.out && ! grep -q '  ok    ' /tmp/col.out"
+t "NO_COLOR wins over it" bash -c "! NO_COLOR=1 CLICOLOR_FORCE=1 $CF status | grep -q \$'\\033'"
+t "guide in colour marks the steps" bash -c "CLICOLOR_FORCE=1 LANG=C.UTF-8 $CF guide > /tmp/gcol.out; grep -q '✓ done' /tmp/gcol.out && grep -q 'NEXT' /tmp/gcol.out && ! grep -q '\[done\]' /tmp/gcol.out"
 t "plan after install: nothing left to do" bash -c "$CF plan > /tmp/plan2.out; grep -q 'no change, no reload' /tmp/plan2.out && grep -q 'every jail already ignores every range' /tmp/plan2.out"
 t "status: forged header is ignored" bash -c "$CF status | grep -q 'forged-header test: a CF-Connecting-IP header from a non-Cloudflare address is ignored'"
 t "a second refresh changes nothing and does not reload" bash -c "$CF refresh && tail -1 /var/log/cf-origin.log | grep -q 'changed: no'"
@@ -250,7 +254,8 @@ t "status lists the certificate" bash -c "$CF status | grep -q 'shop.example: th
 t "guide: server prepared, the proxied site has its origin certificate" bash -c "$CF guide > /tmp/g1.out; grep -q '\[done\] 1. Prepare' /tmp/g1.out && grep -q '\[check\] 2. In Cloudflare' /tmp/g1.out && grep -q 'shop.example .*origin certificate, valid until' /tmp/g1.out"
 echo "== origin certificate, guided: key and certificate pasted on a terminal"
 apt-get install -y -qq bsdutils >/dev/null 2>&1
-paste() { script -qec "$CF cert install $1" /dev/null 2>&1 | tr -d '\r'; }   # stdin of script = what is typed
+# stdin of script = what is typed. NO_COLOR: on this terminal the lines would be styled, and the tests read the plain text.
+paste() { NO_COLOR=1 script -qec "$CF cert install $1" /dev/null 2>&1 | tr -d '\r'; }
 rm -rf /etc/ssl/cf-origin/shop.example /var/lib/cf-origin/certs
 t "without a terminal the guided way is refused" not $CF cert install --domain shop.example
 t "only one of --cert and --key is refused" not $CF cert install --domain shop.example --cert good.pem

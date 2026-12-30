@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"time"
 
@@ -39,9 +40,33 @@ func mailHosts(domain string) []string {
 	mx, _ := net.LookupMX(domain)
 	var out []string
 	for _, m := range mx {
-		out = append(out, strings.TrimSuffix(m.Host, "."))
+		if h := strings.TrimSuffix(m.Host, "."); h != "" { // "." is a domain that takes no mail
+			out = append(out, h)
+		}
 	}
 	return out
+}
+
+var tick, arrow, dot = "✓", "▶", "·"
+
+var (
+	runCmd   = regexp.MustCompile(`(cf-origin [a-z]+(?: [a-z-]+| --[a-z-]+| NAME\[,NAME\.\.\.\])*)`)
+	siteLine = regexp.MustCompile(`^(\S+)(\s{2,})(.*)$`)
+)
+
+// paintLine colours one line under a step: the commands to run, and the site a line is about.
+func paintLine(state, text string) string {
+	if state == "[done]" || state == "[later]" {
+		return sys.Dim(text)
+	}
+	if m := siteLine.FindStringSubmatch(text); m != nil && strings.Contains(m[1], ".") {
+		rest := m[3]
+		if strings.HasPrefix(rest, "NOT ") || strings.HasPrefix(rest, "no certificate") {
+			rest = sys.Yellow(rest)
+		}
+		return sys.Cyan(m[1]) + m[2] + rest
+	}
+	return runCmd.ReplaceAllStringFunc(text, sys.Bold)
 }
 
 // Command walks through putting the sites of this server behind Cloudflare: what is done, what is next, and
@@ -66,17 +91,45 @@ func Command() {
 		}
 		return "[later]"
 	}
+	// state is the mark of the step whose lines are being printed: on a terminal the steps that are done or
+	// not yet due step back, and the next one stands out.
+	state := ""
+	step := func(m, title string) {
+		state = m
+		if !sys.Styled() {
+			fmt.Printf("\n%s %s\n", m, title)
+			return
+		}
+		fmt.Println()
+		switch m {
+		case "[done]":
+			fmt.Println("  " + sys.Green(tick+" done") + "   " + sys.Dim(title))
+		case "[NEXT]":
+			fmt.Println("  " + sys.Orange(sys.Bold(arrow+" NEXT")) + "   " + sys.Bold(title))
+		case "[check]":
+			fmt.Println("  " + sys.Yellow("? check") + "  " + sys.Bold(title))
+		default:
+			fmt.Println("  " + sys.Dim(dot+" later  "+title))
+		}
+	}
+	line := func(text string) {
+		if !sys.Styled() {
+			fmt.Println("       " + text)
+			return
+		}
+		fmt.Println("           " + paintLine(state, text))
+	}
 
-	fmt.Println("Putting the sites of this server behind Cloudflare, step by step.")
-	fmt.Println("This looks at the server and at DNS and changes nothing. Run it again after each step.")
+	fmt.Println(sys.Bold("Putting the sites of this server behind Cloudflare, step by step."))
+	fmt.Println(sys.Dim("This looks at the server and at DNS and changes nothing. Run it again after each step."))
 
-	fmt.Printf("\n%s 1. Prepare this server\n", mark(prepared, "1"))
+	step(mark(prepared, "1"), "1. Prepare this server")
 	if prepared {
-		fmt.Println("       " + web.Name() + " takes the visitor's address from Cloudflare, fail2ban cannot ban Cloudflare.")
+		line("" + web.Name() + " takes the visitor's address from Cloudflare, fail2ban cannot ban Cloudflare.")
 	} else {
-		fmt.Println("       Run:  cf-origin install")
-		fmt.Println("       It is safe while no site is proxied, and must be done BEFORE the proxy is switched on:")
-		fmt.Println("       otherwise fail2ban may ban Cloudflare's addresses, which is the site for everybody.")
+		line("Run:  cf-origin install")
+		line("It is safe while no site is proxied, and must be done BEFORE the proxy is switched on:")
+		line("otherwise fail2ban may ban Cloudflare's addresses, which is the site for everybody.")
 	}
 	if len(ranges) == 0 {
 		ranges, _ = cfranges.Fetch()
@@ -109,7 +162,7 @@ func Command() {
 					break
 				}
 				all = all && good
-				mode += fmt.Sprintf("       %-30s SSL mode: %s\n", z.Name, now)
+				mode += fmt.Sprintf("%-30s SSL mode: %s\n", z.Name, now)
 			}
 			if mode != "" {
 				m2 = mark(all, "2")
@@ -118,38 +171,40 @@ func Command() {
 	} else if len(off) > 0 {
 		m2 = mark(false, "2")
 	}
-	fmt.Printf("\n%s 2. In Cloudflare, set the SSL mode to \"Full (strict)\"\n", m2)
-	fmt.Println("       https://dash.cloudflare.com > the domain > SSL/TLS > Overview > Configure > Full (strict).")
-	fmt.Println("       It has no effect while the records are \"DNS only\", and it works with the certificate the")
-	fmt.Println("       server has now. With \"Flexible\" Cloudflare would talk to the server without encryption.")
+	step(m2, "2. In Cloudflare, set the SSL mode to \"Full (strict)\"")
+	line("https://dash.cloudflare.com > the domain > SSL/TLS > Overview > Configure > Full (strict).")
+	line("It has no effect while the records are \"DNS only\", and it works with the certificate the")
+	line("server has now. With \"Flexible\" Cloudflare would talk to the server without encryption.")
 	if mode != "" {
-		fmt.Print(mode)
-		fmt.Println("       Read through the API. To set it from here: cf-origin cloudflare apply")
+		for _, l := range strings.Split(strings.TrimSpace(mode), "\n") {
+			line(l)
+		}
+		line("Read through the API. To set it from here: cf-origin cloudflare apply")
 	} else if len(off) > 0 {
-		fmt.Println("       This cannot be seen from the server: confirm it in Cloudflare yourself before step 3,")
-		fmt.Println("       or let cf-origin read it: cf-origin cloudflare connect")
+		line("This cannot be seen from the server: confirm it in Cloudflare yourself before step 3,")
+		line("or let cf-origin read it: cf-origin cloudflare connect")
 	} else {
-		fmt.Println("       This cannot be seen from the server. The sites are proxied, so look once in Cloudflare that")
-		fmt.Println("       the mode is \"Full (strict)\" and not \"Full\": both work, only the strict one checks the certificate.")
+		line("This cannot be seen from the server. The sites are proxied, so look once in Cloudflare that")
+		line("the mode is \"Full (strict)\" and not \"Full\": both work, only the strict one checks the certificate.")
 	}
 
-	fmt.Printf("\n%s 3. Switch the proxy on\n", mark(len(off) == 0, "3"))
+	step(mark(len(off) == 0, "3"), "3. Switch the proxy on")
 	for _, d := range on {
-		fmt.Printf("       %-30s behind Cloudflare\n", d)
+		line(fmt.Sprintf("%-30s behind Cloudflare", d))
 	}
 	for _, d := range off {
 		_, addrs := vhosts.IsProxied(d, ranges)
-		fmt.Printf("       %-30s NOT proxied yet (resolves to %s)\n", d, sys.OrNothing(addrs))
+		line(fmt.Sprintf("%-30s NOT proxied yet (resolves to %s)", d, sys.OrNothing(addrs)))
 	}
 	if len(off) > 0 {
-		fmt.Println("       Cloudflare > the domain > DNS > Records > \"Edit\" on the record of the name (and of \"www\")")
-		fmt.Println("       > switch \"Proxy status\" on (orange cloud) > Save.")
+		line("Cloudflare > the domain > DNS > Records > \"Edit\" on the record of the name (and of \"www\")")
+		line("> switch \"Proxy status\" on (orange cloud) > Save.")
 		for _, d := range off {
 			if mx := mailHosts(d); len(mx) > 0 {
-				fmt.Printf("       Keep \"DNS only\" for mail: %s (mail of %s). Cloudflare does not pass mail.\n", strings.Join(mx, ", "), d)
+				line(fmt.Sprintf("Keep \"DNS only\" for mail: %s (mail of %s). Cloudflare does not pass mail.", strings.Join(mx, ", "), d))
 			}
 		}
-		fmt.Println("       If a site does not open afterwards, switch the proxy off again: it is back within minutes.")
+		line("If a site does not open afterwards, switch the proxy off again: it is back within minutes.")
 	}
 
 	// Done only when the logs of today really hold requests and none of them carries a Cloudflare address.
@@ -160,14 +215,14 @@ func Command() {
 			seen, fromCF = seen+total, fromCF+in
 		}
 	}
-	fmt.Printf("\n%s 4. Check that the server sees the visitors, not Cloudflare\n", mark(len(on) > 0 && len(off) == 0 && prepared && seen > 0 && fromCF == 0, "4"))
+	step(mark(len(on) > 0 && len(off) == 0 && prepared && seen > 0 && fromCF == 0, "4"), "4. Check that the server sees the visitors, not Cloudflare")
 	if len(on) > 0 {
-		fmt.Printf("       Today's logs: %d requests looked at, %d of them logged with a Cloudflare address.\n", seen, fromCF)
+		line(fmt.Sprintf("Today's logs: %d requests looked at, %d of them logged with a Cloudflare address.", seen, fromCF))
 	}
-	fmt.Println("       Run:  cf-origin status")
-	fmt.Println("       The lines under \"what the logs show\" must say that no request is logged with a Cloudflare")
-	fmt.Println("       address, and the result must be \"RESULT: ok\". Open the site in a browser first, so that")
-	fmt.Println("       there are requests to look at.")
+	line("Run:  cf-origin status")
+	line("The lines under \"what the logs show\" must say that no request is logged with a Cloudflare")
+	line("address, and the result must be \"RESULT: ok\". Open the site in a browser first, so that")
+	line("there are requests to look at.")
 
 	allOrigin := len(on) > 0
 	var lines []string
@@ -175,65 +230,65 @@ func Command() {
 		issuer, end := presented(d)
 		switch {
 		case issuer == "":
-			lines = append(lines, fmt.Sprintf("       %-30s no certificate answered on port 443", d))
+			lines = append(lines, fmt.Sprintf("%-30s no certificate answered on port 443", d))
 			allOrigin = false
 		case strings.Contains(strings.ToLower(issuer), "cloudflare"):
-			lines = append(lines, fmt.Sprintf("       %-30s origin certificate, valid until %s", d, end.Format("2006-01-02")))
+			lines = append(lines, fmt.Sprintf("%-30s origin certificate, valid until %s", d, end.Format("2006-01-02")))
 		default:
-			lines = append(lines, fmt.Sprintf("       %-30s still a public certificate, valid until %s; it keeps working until then", d, end.Format("2006-01-02")))
+			lines = append(lines, fmt.Sprintf("%-30s still a public certificate, valid until %s; it keeps working until then", d, end.Format("2006-01-02")))
 			allOrigin = false
 		}
 	}
-	fmt.Printf("\n%s 5. Install a Cloudflare origin certificate (15 years, no renewals)\n", mark(allOrigin, "5"))
+	step(mark(allOrigin, "5"), "5. Install a Cloudflare origin certificate (15 years, no renewals)")
 	for _, l := range lines {
-		fmt.Println(l)
+		line(l)
 	}
 	if !allOrigin {
 		if cfapi.Connected() {
-			fmt.Println("       Run:  cf-origin cert install --api   (Cloudflare issues it, nothing to paste, renewed by cron)")
-			fmt.Println("       or, by hand:")
+			line("Run:  cf-origin cert install --api   (Cloudflare issues it, nothing to paste, renewed by cron)")
+			line("or, by hand:")
 		}
-		fmt.Println("       Run:  cf-origin cert install        (on a terminal; over ssh use `ssh -t`)")
-		fmt.Println("       It lists the sites and asks which get the certificate, tells where to create it in")
-		fmt.Println("       Cloudflare (SSL/TLS > Origin Server > Create Certificate), and then waits twice:")
-		fmt.Println("         - copy the box \"Private Key\" in Cloudflare, paste it into the terminal (it is not shown)")
-		fmt.Println("         - copy the box \"Origin Certificate\", paste it")
-		fmt.Println("       It goes on by itself after each END line, checks both parts and installs them.")
-		fmt.Println("       Only for sites of step 3 that are proxied: browsers do not trust an origin certificate.")
+		line("Run:  cf-origin cert install        (on a terminal; over ssh use `ssh -t`)")
+		line("It lists the sites and asks which get the certificate, tells where to create it in")
+		line("Cloudflare (SSL/TLS > Origin Server > Create Certificate), and then waits twice:")
+		line("  - copy the box \"Private Key\" in Cloudflare, paste it into the terminal (it is not shown)")
+		line("  - copy the box \"Origin Certificate\", paste it")
+		line("It goes on by itself after each END line, checks both parts and installs them.")
+		line("Only for sites of step 3 that are proxied: browsers do not trust an origin certificate.")
 	}
 
-	fmt.Printf("\n%s 6. Let only Cloudflare use HTTPS on this server\n", mark(lock.IsOn(), "6"))
+	step(mark(lock.IsOn(), "6"), "6. Let only Cloudflare use HTTPS on this server")
 	if lock.IsOn() {
 		if per := lock.PerSite(); len(per) > 0 {
-			fmt.Printf("       Locked for %s: there nginx demands Cloudflare's certificate. The other sites are open.\n", strings.Join(per, ", "))
+			line(fmt.Sprintf("Locked for %s: there nginx demands Cloudflare's certificate. The other sites are open.", strings.Join(per, ", ")))
 		} else {
-			fmt.Println("       Locked: " + web.Name() + " demands Cloudflare's certificate (Authenticated Origin Pulls).")
+			line("Locked: " + web.Name() + " demands Cloudflare's certificate (Authenticated Origin Pulls).")
 		}
 	} else {
-		fmt.Println("       Until then anybody who knows the server's address can go around Cloudflare.")
-		fmt.Println("       Run:  cf-origin lock")
-		fmt.Println("       It checks that every site is proxied, has \"Authenticated Origin Pulls\" switched on at")
-		fmt.Println("       Cloudflare (itself with a token, or it tells you where), and takes itself off again if")
-		fmt.Println("       visitors are turned away. Take it off any time with: cf-origin unlock")
-		fmt.Println("       With sites on this server that stay off the proxy: cf-origin lock --site NAME[,NAME...]")
+		line("Until then anybody who knows the server's address can go around Cloudflare.")
+		line("Run:  cf-origin lock")
+		line("It checks that every site is proxied, has \"Authenticated Origin Pulls\" switched on at")
+		line("Cloudflare (itself with a token, or it tells you where), and takes itself off again if")
+		line("visitors are turned away. Take it off any time with: cf-origin unlock")
+		line("With sites on this server that stay off the proxy: cf-origin lock --site NAME[,NAME...]")
 	}
 
 	cfgNow := config.Load()
 	if fail2ban.Running() {
-		fmt.Printf("\n%s 7. Make fail2ban's bans count for web visitors\n", mark(cfgNow.Bans, "7"))
+		step(mark(cfgNow.Bans, "7"), "7. Make fail2ban's bans count for web visitors")
 		if cfgNow.Bans {
-			fmt.Printf("       On: %s answers 403 to the %d addresses fail2ban has banned now.\n", web.Name(), len(bans.InFile()))
+			line(fmt.Sprintf("On: %s answers 403 to the %d addresses fail2ban has banned now.", web.Name(), len(bans.InFile())))
 		} else {
-			fmt.Println("       Behind the proxy the firewall sees Cloudflare, not the visitor, so a ban does not stop")
-			fmt.Println("       a web request. Run:  cf-origin bans on")
-			fmt.Println("       " + web.Name() + " then turns the banned addresses away itself and follows fail2ban within a minute.")
+			line("Behind the proxy the firewall sees Cloudflare, not the visitor, so a ban does not stop")
+			line("a web request. Run:  cf-origin bans on")
+			line("" + web.Name() + " then turns the banned addresses away itself and follows fail2ban within a minute.")
 		}
 	}
 
 	fmt.Println()
 	if next == "" {
-		fmt.Println("Every step is done.")
+		fmt.Println(sys.Green(sys.Bold("Every step is done.")))
 	} else {
-		fmt.Println("Next: step " + next + ".")
+		fmt.Println(sys.Orange(sys.Bold("Next: step " + next + ".")))
 	}
 }

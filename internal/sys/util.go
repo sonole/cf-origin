@@ -79,7 +79,11 @@ func Note(format string, a ...any) { Say(format, a...); Logf(format, a...) }
 
 func Die(format string, a ...any) {
 	msg := fmt.Sprintf(format, a...)
-	fmt.Fprintln(os.Stderr, "STOP: "+msg)
+	if styled && IsTerminal(os.Stderr) {
+		fmt.Fprintln(os.Stderr, cRed+cBold+"STOP:"+cReset+" "+msg)
+	} else {
+		fmt.Fprintln(os.Stderr, "STOP: "+msg)
+	}
 	Logf("STOP: %s", msg)
 	os.Exit(1)
 }
@@ -152,6 +156,14 @@ func Platform() string {
 		return "plesk"
 	}
 	return "plain"
+}
+
+// PlatformName is Platform as a person reads it.
+func PlatformName() string {
+	if Platform() == "plesk" {
+		return "Plesk"
+	}
+	return "plain server (no panel)"
 }
 
 func ReadLines(path string) []string {

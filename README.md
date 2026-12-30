@@ -188,6 +188,11 @@ cf-origin status --json     # for a monitoring system; exit status 1 when a chec
 cf-origin status --mail     # what cron runs every day: silent, mails when a check starts to fail
 ```
 
+On a terminal the lines are coloured: `✓` passed, `!` a warning, `✗` failed, `·` only said. What was found stands on
+the first line, what to do about it dimmed below it. Into a pipe, a file, cron or a mail the same lines go as plain
+text (`ok`, `warn`, `FAIL`, `-`), which is what a script should read. `NO_COLOR=1` gives the plain text on a terminal
+too, and `CLICOLOR_FORCE=1` the colours everywhere.
+
 The daily run is set up by the installer where cron and a mail address are set. It mails once when something starts
 to fail, not every day, and once more when everything passes again.
 

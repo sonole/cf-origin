@@ -89,7 +89,7 @@ func Install(args []string) {
 	if fail2ban.Running() {
 		f2b = "running"
 	}
-	fmt.Printf("cf-origin %s | system: %s | %s: %s | fail2ban: %s\n", sys.Version, sys.Platform(), webLabel, nginxV, f2b)
+	fmt.Printf("cf-origin %s | system: %s | %s: %s | fail2ban: %s\n", sys.Version, sys.PlatformName(), webLabel, nginxV, f2b)
 	if !web.Present() && !fail2ban.Running() {
 		sys.Die("neither nginx, Apache nor fail2ban is here: there is nothing for cf-origin to set up")
 	}

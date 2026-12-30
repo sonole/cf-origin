@@ -2,6 +2,8 @@ package report
 
 import (
 	"fmt"
+
+	"github.com/sonole/cf-origin/internal/sys"
 )
 
 // Item is one line of a check.
@@ -14,6 +16,7 @@ type Item struct {
 // Report prints the lines of a check as they come and keeps them. With Silent set it only keeps them.
 type Report struct {
 	Failed, Warned int
+	Passed         int
 	Silent         bool
 	Items          []Item
 	section        string
@@ -23,22 +26,22 @@ type Report struct {
 func (r *Report) Section(title string) {
 	r.section = title
 	if !r.Silent {
-		fmt.Println(title + ":")
+		sys.Title(title)
 	}
 }
 
-func (r *Report) add(level, mark, f string, a ...any) {
+func (r *Report) add(level, f string, a ...any) {
 	text := fmt.Sprintf(f, a...)
-	r.Items = append(r.Items, Item{r.section, level, text})
+	r.Items = append(r.Items, Item{r.section, level, sys.Plain(text)})
 	if !r.Silent {
-		fmt.Println("  " + mark + text)
+		sys.Mark(level, "%s", text)
 	}
 }
 
-func (r *Report) Ok(f string, a ...any)   { r.add("ok", "ok    ", f, a...) }
-func (r *Report) Bad(f string, a ...any)  { r.add("fail", "FAIL  ", f, a...); r.Failed++ }
-func (r *Report) Warn(f string, a ...any) { r.add("warn", "warn  ", f, a...); r.Warned++ }
-func (r *Report) Info(f string, a ...any) { r.add("info", "-     ", f, a...) }
+func (r *Report) Ok(f string, a ...any)   { r.add("ok", f, a...); r.Passed++ }
+func (r *Report) Bad(f string, a ...any)  { r.add("fail", f, a...); r.Failed++ }
+func (r *Report) Warn(f string, a ...any) { r.add("warn", f, a...); r.Warned++ }
+func (r *Report) Info(f string, a ...any) { r.add("info", f, a...) }
 
 // Lines gives the kept lines of the given levels as text, with their sections.
 func (r *Report) Lines(levels ...string) []string {

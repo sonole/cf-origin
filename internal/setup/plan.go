@@ -18,7 +18,7 @@ import (
 func Plan() {
 	sys.NeedRoot()
 	cfg := config.Load()
-	fmt.Printf("cf-origin %s on %s | system: %s\n", sys.Version, sys.Hostname(), sys.Platform())
+	fmt.Printf("cf-origin %s on %s | system: %s\n", sys.Version, sys.Hostname(), sys.PlatformName())
 	ranges, err := cfranges.Fetch()
 	if err != nil {
 		sys.Die("%v", err)
@@ -32,9 +32,9 @@ func Plan() {
 	fmt.Printf("Cloudflare's list: %d ranges (%d IPv4, %d IPv6), fetched and checked\n", len(ranges), n4, len(ranges)-n4)
 
 	if web.IsApache() {
-		fmt.Println("Apache (no nginx in front of it):")
+		sys.Title("Apache (no nginx in front of it)")
 		if _, ok := apache.Test(); !ok {
-			fmt.Println("  PROBLEM: Apache's configuration test fails already now, before anything is changed; install would stop and put its file away again")
+			sys.Mark("fail", "Apache's configuration test fails already now, before anything is changed; install would stop and put its file away again")
 		}
 		cur, err := os.ReadFile(sys.NginxConf)
 		switch {
@@ -47,16 +47,16 @@ func Plan() {
 			fmt.Printf("  would rewrite %s with the current ranges, test, reload\n", sys.NginxConf)
 		}
 	} else if !nginx.Present() {
-		fmt.Println("nginx:")
+		sys.Title("nginx")
 		fmt.Println("  not installed: nothing would be done for it")
 	} else {
-		fmt.Println("nginx:")
+		sys.Title("nginx")
 		v, _ := sys.Run("nginx", "-V")
 		if !strings.Contains(v, "--with-http_realip_module") {
-			fmt.Println("  PROBLEM: this nginx is built without the realip module; install would stop")
+			sys.Mark("fail", "this nginx is built without the realip module; install would stop")
 		}
 		if _, ok := sys.Run("nginx", "-t"); !ok {
-			fmt.Println("  PROBLEM: nginx -t fails already now, before anything is changed; install would stop and put its file away again")
+			sys.Mark("fail", "nginx -t fails already now, before anything is changed; install would stop and put its file away again")
 		}
 		cur, err := os.ReadFile(sys.NginxConf)
 		switch {
@@ -72,7 +72,7 @@ func Plan() {
 		}
 	}
 
-	fmt.Println("fail2ban:")
+	sys.Title("fail2ban")
 	switch {
 	case !fail2ban.Running():
 		fmt.Println("  not running: nothing would be done for it")
@@ -95,11 +95,11 @@ func Plan() {
 			fmt.Printf("  would make the %d ranges trusted %s\n", len(ranges), how)
 		}
 		if inside, _ := cfranges.CountInside(fail2ban.Banned(), ranges); inside > 0 {
-			fmt.Printf("  PROBLEM: %d Cloudflare addresses are banned right now\n", inside)
+			sys.Mark("fail", "%d Cloudflare addresses are banned right now", inside)
 		}
 	}
 
-	fmt.Println("upkeep (as the settings stand; install asks about each):")
+	sys.Title("upkeep (as the settings stand; install asks about each)")
 	if cfg.Cron {
 		fmt.Printf("  would write %s (%s refresh) and %s\n", sys.CronFile, cfg.Schedule, sys.LogrotateFile)
 	} else {

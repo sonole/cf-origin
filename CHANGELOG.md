@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 (2026-12-30)
+
+* Easier to read on a terminal: check lines are coloured and marked `✓` `!` `✗` `·`, what was found is set apart
+  from what to do about it, long lines are wrapped to the terminal's width, and the site a line is about stands
+  out. `guide` shows which step is done, which is next and which come later at a glance.
+* Nothing changes for scripts, cron and mail: without a terminal the output is the plain text it was.
+  `NO_COLOR=1` switches the colours off, `CLICOLOR_FORCE=1` on. `status --json` is unchanged.
+* The first line of `status`, `plan` and `install` names the system in words: `system: Plesk` or
+  `system: plain server (no panel)`, where it said `plesk` or `plain`. `status --json` keeps the short values.
+* `plan` marks a problem it finds as a failed check line (`FAIL`), where it wrote `PROBLEM:` before.
+* `guide`: a domain that takes no mail (MX `.`) no longer gets an empty "keep DNS only for mail" line.
+
 ## 0.2.2 (2026-12-29)
 
 * `install.sh --look`: fetches and checks the program, shows what `install` would do and where the server stands,

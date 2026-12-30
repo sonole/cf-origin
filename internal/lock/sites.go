@@ -220,7 +220,7 @@ func prepareSites(sites []string) {
 				w("Is nginx switched on for the site (Hosting & DNS > Apache & nginx Settings)?"), pleskVhostFile(s), s)
 		}
 	}
-	fmt.Printf(w("  ok    Plesk: the line is in the additional nginx directives of %s\n"), strings.Join(todo, ", "))
+	sys.Mark("ok", w("Plesk: the line is in the additional nginx directives of %s"), strings.Join(todo, ", "))
 }
 
 // writeSiteLock puts the per-site lock in force with the given CA file, or puts back what was there.

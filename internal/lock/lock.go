@@ -299,10 +299,10 @@ func Command(args []string) {
 	var notProxied []string
 	for _, n := range names {
 		if ok, _ := vhosts.IsProxied(n, ranges); ok {
-			fmt.Printf("  ok    %s is behind Cloudflare\n", n)
+			sys.Mark("ok", "%s is behind Cloudflare", n)
 		} else {
 			notProxied = append(notProxied, n)
-			fmt.Printf("  FAIL  %s is NOT behind Cloudflare's proxy\n", n)
+			sys.Mark("fail", "%s is NOT behind Cloudflare's proxy", n)
 		}
 	}
 	if len(notProxied) > 0 && perSite {
@@ -346,7 +346,7 @@ func Command(args []string) {
 			var v string
 			json.Unmarshal(raw, &v)
 			if v == "on" {
-				fmt.Printf("  ok    %s: Authenticated Origin Pulls is on at Cloudflare\n", z.Name)
+				sys.Mark("ok", "%s: Authenticated Origin Pulls is on at Cloudflare", z.Name)
 				continue
 			}
 			if !yes && !ask.Yes("  Authenticated Origin Pulls is off for "+z.Name+" at Cloudflare. Switch it on now (through the API)?", true) {
@@ -387,14 +387,14 @@ func Command(args []string) {
 	if err := sys.WriteFile(pullCA, string(caPEM), 0o644); err != nil {
 		sys.Die("could not store %s", pullCA)
 	}
-	fmt.Printf("  ok    Cloudflare's origin-pull CA stored (%s, valid until %s)\n", ca.Subject.CommonName, ca.NotAfter.Format("2006-01-02"))
+	sys.Mark("ok", "Cloudflare's origin-pull CA stored (%s, valid until %s)", ca.Subject.CommonName, ca.NotAfter.Format("2006-01-02"))
 	if perSite {
 		prepareSites(names)
 		if err := writeSiteLock(pullCA); err != nil {
 			sys.Die("%v", err)
 		}
 		sys.WriteFile(sitesState, strings.Join(names, "\n")+"\n", 0o644)
-		fmt.Printf(w("  ok    %s written, nginx tested and reloaded\n"), SiteInc)
+		sys.Mark("ok", w("%s written, nginx tested and reloaded"), SiteInc)
 	} else {
 		if err := sys.WriteFile(ConfFile, lockText(), 0o644); err != nil {
 			sys.Die("could not write %s", ConfFile)
@@ -404,7 +404,7 @@ func Command(args []string) {
 			sys.Die(w("nginx does not accept the lock file, it is removed again and nothing is changed: %s"), out)
 		}
 		web.Reload()
-		fmt.Printf(w("  ok    %s written, nginx tested and reloaded\n"), ConfFile)
+		sys.Mark("ok", w("%s written, nginx tested and reloaded"), ConfFile)
 	}
 
 	// 5. The proof, both ways. If visitors are shut out, the lock comes off again at once.
@@ -434,7 +434,7 @@ func Command(args []string) {
 			"is Authenticated Origin Pulls on for every domain (SSL/TLS > Origin Server)? Wait a minute after switching it on, then try again", bad, msg)
 	}
 	for _, n := range names {
-		fmt.Printf("  ok    %s answers through Cloudflare\n", n)
+		sys.Mark("ok", "%s answers through Cloudflare", n)
 	}
 	direct := names[:1]
 	if perSite {
@@ -445,11 +445,11 @@ func Command(args []string) {
 		no, how := directRefused(status, body, err)
 		switch {
 		case no && perSite:
-			fmt.Printf("  ok    %s, asked directly without Cloudflare's certificate: refused (%s)\n", n, how)
+			sys.Mark("ok", "%s, asked directly without Cloudflare's certificate: refused (%s)", n, how)
 		case no:
-			fmt.Printf("  ok    asked directly, without Cloudflare's certificate, this server refuses (%s)\n", how)
+			sys.Mark("ok", "asked directly, without Cloudflare's certificate, this server refuses (%s)", how)
 		default:
-			fmt.Printf("  warn  asked directly, this server still answered with status %d (%v): the lock is not doing its work for %s\n", status, err, n)
+			sys.Mark("warn", "asked directly, this server still answered with status %d (%v): the lock is not doing its work for %s", status, err, n)
 		}
 	}
 	sys.WriteFile(sys.StateDir+"/locked", time.Now().Format("2006-01-02 15:04:05")+"\n", 0o644)

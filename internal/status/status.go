@@ -139,7 +139,11 @@ func Command(args []string) {
 	r := &report.Report{Silent: asJSON || byMail}
 	started := time.Now()
 	if !r.Silent {
-		fmt.Printf("cf-origin %s on %s | system: %s | %s\n", sys.Version, sys.Hostname(), sys.Platform(), started.Format("2006-01-02 15:04:05 MST"))
+		if sys.Styled() {
+			fmt.Println(sys.Orange(sys.Bold("cf-origin "+sys.Version)) + "  " + sys.Dim("on "+sys.Hostname()+" | system: "+sys.PlatformName()+" | "+started.Format("2006-01-02 15:04 MST")))
+		} else {
+			fmt.Printf("cf-origin %s on %s | system: %s | %s\n", sys.Version, sys.Hostname(), sys.PlatformName(), started.Format("2006-01-02 15:04:05 MST"))
+		}
 	}
 
 	if self := sys.SelfPath(); self == sys.BinPath {
@@ -459,16 +463,10 @@ func Command(args []string) {
 		return
 	}
 	fmt.Println()
-	if r.Failed == 0 {
-		if r.Warned > 0 {
-			fmt.Printf("RESULT: ok, %s\n", count(r.Warned, "warning"))
-		} else {
-			fmt.Println("RESULT: ok")
-		}
-		return
+	sys.Result(r.Failed, r.Warned, r.Passed)
+	if r.Failed > 0 {
+		os.Exit(1)
 	}
-	fmt.Printf("RESULT: %s FAILED, %s\n", count(r.Failed, "check"), count(r.Warned, "warning"))
-	os.Exit(1)
 }
 
 // mailResult is the end of the daily run from cron. It mails when the failures differ from those of the run

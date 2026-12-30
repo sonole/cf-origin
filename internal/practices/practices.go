@@ -173,8 +173,8 @@ func showDS(token string, z *cfapi.Zone) {
 	if d.Status == "active" {
 		return
 	}
-	fmt.Println("        Enter this DS record at the registrar of " + z.Name + " (DNSSEC is only complete then):")
-	fmt.Println("          " + d.DS)
+	sys.Hint(8, "%s", "Enter this DS record at the registrar of "+z.Name+" (DNSSEC is only complete then):")
+	sys.Hint(8, "%s", "  "+d.DS)
 }
 
 var traceURL = sys.Env("CF_ORIGIN_TRACE_URL", "https://api.cloudflare.com/cdn-cgi/trace")
@@ -355,16 +355,16 @@ func cfConnect(args []string) {
 	if v.Status != "active" {
 		sys.Die("Cloudflare says the token is %s, nothing is stored", v.Status)
 	}
-	fmt.Println("  ok    Cloudflare accepts the token")
+	sys.Mark("ok", "Cloudflare accepts the token")
 	zones, sites, missing, err := cfapi.ServerZones(token)
 	if err != nil {
 		sys.Die("the token cannot list zones, nothing is stored. %v", err)
 	}
 	for _, z := range zones {
-		fmt.Printf("  ok    zone %s (%s) for: %s\n", z.Name, z.Status, strings.Join(sites[z.ID], ", "))
+		sys.Mark("ok", "zone %s (%s) for: %s", z.Name, z.Status, strings.Join(sites[z.ID], ", "))
 	}
 	for _, d := range missing {
-		fmt.Printf("  warn  no zone visible to the token for the site %s\n", d)
+		sys.Mark("warn", "no zone visible to the token for the site %s", d)
 	}
 	if len(zones) == 0 {
 		sys.Die("the token sees no zone of any site of this server, nothing is stored. Add the zones to the token's zone resources")
@@ -398,7 +398,7 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 	}
 	zones, sites, missing, err := cfapi.ServerZones(token)
 	if err != nil {
-		fmt.Println("  FAIL  " + err.Error())
+		sys.Mark("fail", "%s", err.Error())
 		return false
 	}
 	r := &report.Report{}
@@ -413,7 +413,7 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 		r.Warn("no zone visible to the token for the site %s", d)
 	}
 	for _, z := range zones {
-		fmt.Printf("zone %s (sites here: %s):\n", z.Name, strings.Join(sites[z.ID], ", "))
+		sys.Title(fmt.Sprintf("zone %s (sites here: %s)", z.Name, strings.Join(sites[z.ID], ", ")))
 		others := cfapi.OtherOrigins(token, z)
 		if len(others) > 0 {
 			r.Info("this zone also sends visitors to other servers: %s. What is set below holds for the whole zone, so for them too", strings.Join(others, ", "))
@@ -431,8 +431,8 @@ func cfCheck(quietOK bool, only []string, fix func(z *cfapi.Zone, p practice, si
 				} else {
 					r.Warn("%s: %s (recommended: %s)", p.title, now, p.want)
 				}
-				fmt.Println("        " + p.why)
-				fmt.Println("        In the dashboard: " + p.where)
+				sys.Hint(8, "%s", p.why)
+				sys.Hint(8, "%s", "In the dashboard: "+p.where)
 				if p.id == "dnssec" && now == "pending" {
 					showDS(token, z)
 				}
@@ -486,11 +486,11 @@ func cfApply(args []string) {
 	changed, failed := 0, 0
 	cfCheck(true, only, func(z *cfapi.Zone, p practice, sites []string, now string, others []string) {
 		if p.care != "" {
-			fmt.Println("        Take care: " + p.care)
+			sys.Hint(8, "%s", "Take care: "+p.care)
 		}
 		// Unasked, nothing is set for a zone that also serves other machines: the setting would reach them.
 		if ask == nil && len(others) > 0 && len(only) == 0 {
-			fmt.Printf("        left as it is: the zone also serves other servers, and --yes alone does not decide for them. To set it there too: --yes --domain %s\n", z.Name)
+			sys.Hint(8, "left as it is: the zone also serves other servers, and --yes alone does not decide for them. To set it there too: --yes --domain %s", z.Name)
 			return
 		}
 		do := false
@@ -502,7 +502,7 @@ func cfApply(args []string) {
 		default:
 			do = named[p.id]
 			if !do {
-				fmt.Printf("        left as it is (--yes does not set this one; name it with --%s)\n", p.id)
+				sys.Hint(8, "left as it is (--yes does not set this one; name it with --%s)", p.id)
 			}
 		}
 		if !do {
@@ -511,12 +511,12 @@ func cfApply(args []string) {
 		to, err := applyPractice(token, z, p, sites)
 		if err != nil {
 			failed++
-			fmt.Printf("        NOT set: %v\n", err)
+			sys.Hint(8, "NOT set: %v", err)
 			sys.Logf("cloudflare: %s of %s NOT set: %v", p.title, z.Name, err)
 			return
 		}
 		changed++
-		fmt.Printf("        set: %s is now %s (was %s)\n", p.title, to, now)
+		sys.Hint(8, "set: %s is now %s (was %s)", p.title, to, now)
 		sys.Logf("cloudflare: %s of %s set to %s (was %s)", p.title, z.Name, to, now)
 		if p.id == "dnssec" {
 			showDS(token, z)
